@@ -27,6 +27,10 @@ class RfAnalysisConfig:
         self.lateral_overlap: float  # % of lat window length to move before next window
         self.center_frequency: float  # Hz
         
+        # power spectra computed before the analysis (Measured from the Data: analysis/paramap/precomputed.py
+        # PrecomputedSpectra); the analysis then uses its windows and spectra. None: computed in the analysis
+        self.precomputed_spectra = None
+
         # 3D scan parameters
         self.cor_win_size: float  # coronal length per window (mm)
         self.coronal_overlap: float # % of cor window length to move before next window
