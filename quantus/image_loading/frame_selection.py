@@ -114,7 +114,7 @@ def subset_frames(image, frames: Sequence[int]):
     if not keep:
         raise ValueError("Select at least one frame")
     if keep[0] < 0 or keep[-1] >= rf.shape[0]:
-        raise ValueError(f"Frames must be between 1 and {rf.shape[0]}")
+        raise ValueError(f"Frame positions must be between 0 and {rf.shape[0] - 1} (0-based)")
     out = copy.copy(image)
     out.rf_data = rf[keep]
     for name in ("bmode", "sc_bmode"):

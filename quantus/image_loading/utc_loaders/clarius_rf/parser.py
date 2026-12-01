@@ -1565,7 +1565,7 @@ def clarius_sampling_frequency(path: str) -> float:
         folder = p
     else:
         folder = p.parent
-    ymls = sorted(folder.rglob("*rf.yml")) if folder.is_dir() else []
+    ymls = sorted(folder.glob("*rf.yml")) if folder.is_dir() else []   # this folder only (a capture's output)
     if len(ymls) != 1:
         raise FileNotFoundError(f"Expected exactly 1 rf.yml for {path} (looked in {folder}), found {len(ymls)}")
     with open(ymls[0], "r", encoding="utf-8", errors="ignore") as f:
