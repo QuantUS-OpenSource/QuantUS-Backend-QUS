@@ -21,10 +21,13 @@ def clarius_L20_config(analysis_path: str, **kwargs) -> RfAnalysisConfig:
     # and the transducer band up to Nyquist.
     try:
         out.sampling_frequency = clarius_sampling_frequency(kwargs["scan_path"])
-    except Exception as e:  # e.g. called without a scan_path
-        logging.warning(f"clarius_L20_config: could not read the sampling frequency from rf.yml ({e}); using 60e6 Hz")
-        out.sampling_frequency = 60e6
-    out.transducer_freq_band = [0, out.sampling_frequency / 2]  # [min, max] (Hz)
+        out.transducer_freq_band = [0, out.sampling_frequency / 2]  # [min, max] (Hz)
+    except Exception as e:  # e.g. called without a scan_path, or no single rf.yml next to the scan
+        # left empty: the analysis takes the sampling frequency (and the band up to Nyquist) from the scan file
+        logging.warning(f"clarius_L20_config: could not read the sampling frequency from rf.yml ({e}); "
+                        "the analysis will use the scan file's")
+        out.sampling_frequency = None
+        out.transducer_freq_band = None
     out.speed_of_sound = 1540.0  # m/s, standard soft-tissue assumption
 
     # Windowing parameters

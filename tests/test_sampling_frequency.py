@@ -53,3 +53,36 @@ def test_clarius_sampling_frequency_from_rf_yml(tmp_path):
     assert clarius_sampling_frequency(str(tmp_path / "scan.tar")) == 15e6
     with pytest.raises(FileNotFoundError):
         clarius_sampling_frequency(str(tmp_path / "missing" / "x_rf.raw"))
+
+
+def test_clarius_sampling_frequency_reads_only_the_scans_folder(tmp_path):
+    # reference captures in subfolders of the scan's folder must not count as more rf.yml files
+    (tmp_path / "t_rf.raw").write_bytes(b"")
+    (tmp_path / "t_rf.yml").write_text("sampling rate: 60 MHz\n")
+    ref = tmp_path / "reference" / "capture_1"
+    ref.mkdir(parents=True)
+    (ref / "r_rf.yml").write_text("sampling rate: 20 MHz\n")
+    assert clarius_sampling_frequency(str(tmp_path / "t_rf.raw")) == 60e6
+
+
+def test_preset_without_rf_yml_leaves_fs_to_the_scan_file(tmp_path):
+    from quantus.analysis_config.utc_config.config_loaders.clarius_L20_config import clarius_L20_config
+    config = clarius_L20_config("", scan_path=str(tmp_path / "missing" / "x_rf.raw"))
+    assert config.sampling_frequency is None and config.transducer_freq_band is None
+    image, seg, _ = _make_inputs()
+    image.sampling_frequency = 60e6
+    config.window_thresh = 0.95                         # windows of the synthetic segmentation
+    ParamapAnalysis(image, config, seg, [])
+    assert config.sampling_frequency == 60e6 and config.transducer_freq_band == [0, 30e6]
+
+
+def test_precomputed_spectra_are_not_used_for_3d():
+    import numpy as np
+    from quantus.analysis.paramap.precomputed import PrecomputedSpectra
+    image, seg, config = _make_inputs()
+    config.precomputed_spectra = PrecomputedSpectra(estimate=None, frames=[0])
+    analysis = ParamapAnalysis(image, config, seg, [])
+    analysis.seg_data.seg_mask = np.zeros((4, 4, 4), dtype=bool)   # a 3D segmentation
+    analysis.generate_seg_windows_3d = lambda: None                 # only the precomputed switch is tested
+    analysis.generate_seg_windows()
+    assert config.precomputed_spectra.active is False

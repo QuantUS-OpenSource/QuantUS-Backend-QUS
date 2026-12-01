@@ -58,6 +58,8 @@ class ParamapAnalysis(ParamapAnalysisBase):
             return
         if not config_fs:
             self.config.sampling_frequency = image_fs
+            if getattr(self.config, "transducer_freq_band", None) is None:   # e.g. a preset that could not read it
+                self.config.transducer_freq_band = [0, image_fs / 2]
         elif abs(config_fs - image_fs) > 1e-3 * image_fs:
             raise ValueError(f"Config sampling frequency {config_fs / 1e6:g} MHz does not match the scan file's "
                              f"{image_fs / 1e6:g} MHz; fix the config (or omit sampling_frequency to use the file's).")
@@ -186,6 +188,9 @@ class ParamapAnalysis(ParamapAnalysisBase):
         """Generate windows for parametric map analysis based on user-defined segmentation.
         """
         if len(self.seg_data.seg_mask.shape) == 3: # 3D analysis
+            pre = precomputed_of(self.config)
+            if pre is not None:                        # precomputed spectra are 2D (one grid): computed here
+                pre.active = False
             return self.generate_seg_windows_3d()
         
         pre = precomputed_of(self.config)
@@ -293,7 +298,8 @@ class ParamapAnalysis(ParamapAnalysisBase):
         """Slice the phantom RF data for one window, according to a function's declared
         @phantom_window policy (see PHANTOM_WINDOW_POLICIES in decorators.py).
 
-        "matched" uses the first reference frame only (shape == scan window). "central_lines"
+        "matched" uses the loader's selected reference frame only (phantom_rf_data, e.g. Clarius
+        ref_frame_idx; shape == scan window). "central_lines"
         and "matched_all_frames" take the same slice from every reference frame
         (image_data.get_phantom_frames()) and concatenate them along the line axis, so a
         reference spectrum averaged over lines is averaged over all reference frames too.
@@ -319,7 +325,7 @@ class ParamapAnalysis(ParamapAnalysisBase):
             lat_start, n_lines = self._matched_lateral_bounds(window, frames.shape[2])
             return self._concat_frames(frames[:, window.ax_min: window.ax_max + 1, lat_start: lat_start + n_lines])
 
-        # "matched": same lateral width as the scan window, first reference frame only.
+        # "matched": same lateral width as the scan window, the selected reference frame only (phantom_rf_data).
         lat_start, n_lines = self._matched_lateral_bounds(window, phantom.shape[1])
         return phantom[window.ax_min: window.ax_max + 1, lat_start: lat_start + n_lines]
 
