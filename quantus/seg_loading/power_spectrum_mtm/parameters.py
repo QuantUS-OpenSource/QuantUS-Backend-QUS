@@ -1,5 +1,4 @@
-"""Multitaper settings from the window and the band (S1Study CheckMTMParameters.m and the NW rules
-of DetermineSpectralParameters.m).
+"""Multitaper settings (NW, K, W) from the window and the band.
 
     T = N / fs (us)          W = NW / T (MHz)          K = max(1, floor(2 NW - 1))
     NW_recommended = kappa * B * T                     B = fHigh - fLow
@@ -10,13 +9,14 @@ feature (avoid_freq) would leak into [fLow - W, fHigh + W], flagged if below 1.5
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional, Sequence
+from typing import Sequence
 
 import numpy as np
 
 from .multitaper import _mround, n_tapers
 
-KAPPA = 0.2                  # DetermineSpectralParameters (CheckMTMParameters' own default is 0.15)
+KAPPA = 0.2                  # NW = kappa * B * T
+NW_MIN = 0.5                 # smallest NW used (one taper); the rounding to 0.5 steps could otherwise give 0
 SPEED_OF_SOUND = 1540.0
 
 
@@ -26,14 +26,14 @@ def round_band_inward(f_low: float, f_high: float, tol: float = 1e-9) -> tuple:
 
 
 def window_samples(ax_window_mm: float, delta_ax_mm: float) -> int:
-    """N = round(AxPERLength / deltaAx), made odd (DetermineSpectralParameters). Equal to the
+    """N = round(window length / sample spacing), made odd. Equal to the
     window length define_power_spectrum_locations uses (round(L / dz) + 1 when that is odd)."""
     n = _mround(ax_window_mm / delta_ax_mm)
     return n + 1 if n % 2 == 0 else n
 
 
 def centre_line_delta_ax(axial_position_mm: np.ndarray) -> float:
-    """Sample spacing on the centre line, AxialPosition(3, MidLat) - AxialPosition(2, MidLat)."""
+    """Sample spacing on the centre line (third sample minus second)."""
     axial = np.asarray(axial_position_mm, dtype=float)
     mid0 = _mround(axial.shape[1] / 2) - 1
     return float(axial[2, mid0] - axial[1, mid0])
@@ -41,7 +41,7 @@ def centre_line_delta_ax(axial_position_mm: np.ndarray) -> float:
 
 @dataclass
 class MTMCheck:
-    """CheckMTMParameters output (the per-NW table as arrays)."""
+    """check_mtm_parameters output (the per-NW table as arrays)."""
     n: int
     fs_mhz: float
     t_us: float
@@ -81,7 +81,7 @@ class MTMCheck:
 def check_mtm_parameters(n: int, band_mhz, fs_mhz: float, nw: Sequence[float] = (2, 3, 4),
                          kappa: float = 0.15, c: float = SPEED_OF_SOUND,
                          avoid_freq: Sequence[float] = ()) -> MTMCheck:
-    """Port of CheckMTMParameters(N, BW, fs, 'NW', nw, 'Kappa', kappa, 'c', c, 'AvoidFreq', ...).
+    """Multitaper settings (T, W, K, leakage of avoid_freq) for each candidate NW.
     band_mhz: (fLow, fHigh). Taper eigenvalues are not computed (not used for the choice)."""
     if n <= 1:
         raise ValueError("N must be > 1")
@@ -123,7 +123,7 @@ def check_mtm_parameters(n: int, band_mhz, fs_mhz: float, nw: Sequence[float] = 
 
 @dataclass
 class SpectralParameters:
-    """DetermineSpectralParameters result: the band (rounded inward), window and multitaper settings."""
+    """determine_spectral_parameters result: the band (rounded inward), window and multitaper settings."""
     band_mhz: tuple                     # ROI band rounded inward to 0.1 MHz
     roi_band_mhz: tuple                 # ROI band as given
     n: int                              # window samples (odd)
@@ -136,6 +136,7 @@ class SpectralParameters:
     w_mhz: float
     note: str
     check: MTMCheck = field(repr=False)
+    warning: str = ""                   # e.g. only one taper (NW < 1.5)
 
     def describe(self) -> str:
         b = self.band_mhz[1] - self.band_mhz[0]
@@ -143,16 +144,17 @@ class SpectralParameters:
              f"{self.band_mhz[1]:.1f} MHz; window {self.ax_window_mm:g} mm = {self.n} samples; NW {self.nw:g} "
              f"(recommended {self.check.nw_recommended:.2f}), K = {self.k} tapers, W = {self.w_mhz:.2f} MHz "
              f"= {self.w_mhz / b:.2f} B")
-        return s + (f"  [{self.note}]" if self.note else "")
+        extra = "; ".join(t for t in (self.note, self.warning) if t)
+        return s + (f"  [{extra}]" if extra else "")
 
 
 def determine_spectral_parameters(roi_band_mhz, ax_window_mm: float, axial_position_mm: np.ndarray,
                                   fs_mhz: float, kappa: float = KAPPA,
                                   avoid_freq: Sequence[float] = ()) -> SpectralParameters:
-    """NW for the multitaper spectra (DetermineSpectralParameters.m, one probe/version).
+    """NW for the multitaper spectra.
 
-    roi_band_mhz: (fLow, fHigh) of the ROI from the first pass (ROIBand / DrawROIWithBand).
-    ax_window_mm: axial window (AxPERLength). axial_position_mm: RF sample depths (for deltaAx).
+    roi_band_mhz: (fLow, fHigh) of the ROI from the power check (roi_band_check).
+    ax_window_mm: axial window. axial_position_mm: RF sample depths (for the sample spacing).
     """
     f_low, f_high = (float(v) for v in roi_band_mhz)
     if not (np.isfinite(f_low) and np.isfinite(f_high)):
@@ -165,13 +167,19 @@ def determine_spectral_parameters(roi_band_mhz, ax_window_mm: float, axial_posit
     chk = check_mtm_parameters(n, band, fs_mhz, kappa=kappa, avoid_freq=avoid)
 
     nw_use = _mround(chk.nw_recommended * 2) / 2
-    note = ""
+    note, warning = "", ""
     if np.isfinite(chk.nw_max_before_leak) and nw_use > chk.nw_max_before_leak:
+        nw_rec = nw_use
         nw_use = np.floor(chk.nw_max_before_leak * 2) / 2
-        note = "capped by AvoidFreq"
+        freqs = ", ".join(f"{v:g}" for v in avoid)
+        note = (f"NW lowered from {nw_rec:g} to {nw_use:g} so the smoothing stays clear of the avoided "
+                f"frequency ({freqs} MHz)")
+    if nw_use < NW_MIN:          # rounding (NW < 0.25) or the leak cap can give 0: dpss needs NW > 0
+        note = "; ".join(t for t in (note, f"NW raised from {nw_use:g} to the minimum {NW_MIN:g}") if t)
+        nw_use = NW_MIN
     if nw_use < 1.5:
-        note = (note + " NW < 1.5: single taper - lengthen window or raise fLow").strip()
+        warning = "Only one taper (NW below 1.5): lengthen the window or raise the low band edge"
     return SpectralParameters(band_mhz=band, roi_band_mhz=(f_low, f_high), n=n, fs_mhz=float(fs_mhz),
                               ax_window_mm=float(ax_window_mm), kappa=kappa, avoid_freq=avoid,
                               nw=float(nw_use), k=n_tapers(nw_use), w_mhz=float(nw_use / chk.t_us), note=note,
-                              check=chk)
+                              check=chk, warning=warning)

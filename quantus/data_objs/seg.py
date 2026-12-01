@@ -12,6 +12,7 @@ class BmodeSeg:
         self.seg_mask: np.ndarray
         self.sc_seg_mask: np.ndarray
         self.frame: int
+        self.frame_masks: dict   # cine: {frame position: RF mask (samples x A-lines)}, one per analysed frame
         
         # Scan conversion parameters
         self.sc_splines: List[np.ndarray] # [X, Y, (Z)]

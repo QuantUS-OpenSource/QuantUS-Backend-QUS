@@ -14,8 +14,21 @@ from ....data_objs.image import UltrasoundRfImage
 def compute_power_spectra(scan_rf_window: np.ndarray, phantom_rf_window: np.ndarray, 
                     window: Window, config: RfAnalysisConfig, 
                     image_data: UltrasoundRfImage, **kwargs) -> None:
-    """Compute power spectra for a single window.
+    """Compute power spectra for a single window (or, with spectra computed before the analysis -- Measured
+    from the Data, config.precomputed_spectra -- take them: the window's grid spectra, or for the whole-ROI
+    window the mean of the frame's window spectra; nothing is recomputed).
     """
+    from ..precomputed import precomputed_of
+    pre = precomputed_of(config)
+    if pre is not None and getattr(pre, "active", True):     # inactive: this run computes the spectra (as before)
+        ij = getattr(window, "grid_ij", None)
+        f, ps, rPs, nps = (pre.window_spectra(*ij, band_hz=config.transducer_freq_band) if ij is not None
+                           else pre.mean_spectra(band_hz=config.transducer_freq_band))
+        window.results.nps = nps  # dB
+        window.results.f = f      # Hz
+        window.results.ps = ps    # dB
+        window.results.r_ps = rPs # dB
+        return
     n_fft = kwargs['n_fft']
     f, ps = compute_power_spec(
         scan_rf_window, config.transducer_freq_band[0],

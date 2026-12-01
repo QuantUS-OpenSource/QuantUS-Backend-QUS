@@ -21,7 +21,8 @@ def pkl_rf(analysis_path: str, **kwargs) -> RfAnalysisConfig:
     if kwargs.get("assert_scan"):
         assert config_pkl["Image Name"] == Path(kwargs["scan_path"]).name, 'Scan file name mismatch'
     if kwargs.get("assert_phantom"):
-        assert config_pkl["Phantom Name"] == Path(as_path_list(kwargs["phantom_path"])[0]).name, 'Phantom file name mismatch'
+        phantom_name = Path(as_path_list(kwargs["phantom_path"])[0]).name
+        assert config_pkl["Phantom Name"] == phantom_name, 'Phantom file name mismatch'
     
     out = config_pkl["Config"]
     

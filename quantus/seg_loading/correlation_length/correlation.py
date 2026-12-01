@@ -1,9 +1,5 @@
 """Axial and lateral speckle correlation lengths vs. depth, used to choose QUS window sizes.
 
-Port of CalcAxLatCorrelationCoeffCurves.m (S1Study, version of 2026-11-16: window centres from
-AxialPosition) -- kept index-for-index faithful to the MATLAB so the two can be checked against
-each other; see README.md for the known differences we may want to change.
-
 Method, per frame and per depth:
   1. Detrend each A-line of the RF frame (linear), take the Hilbert envelope.
   2. Take a window (window_length_mm deep x window_width_mm wide) centred on the middle line
@@ -204,7 +200,8 @@ class CorrelationLengths:
         lo, hi = int(np.min(self.n_positions)), int(np.max(self.n_positions))
         pos = f"{lo}" if lo == hi else f"{lo}-{hi}"
         if self.line_range is not None:
-            return f"{self.n_frames} frames x {pos} lateral positions in A-lines {self.line_range[0]}-{self.line_range[1]}"
+            return (f"{self.n_frames} frames x {pos} lateral positions in A-lines "
+                    f"{self.line_range[0]}-{self.line_range[1]}")
         return (f"{self.n_frames} frames x {pos} lateral positions in the central "
                 f"{100 * self.lateral_fraction:g}% of the image")
 
@@ -271,7 +268,7 @@ def _neighbour_corr_curve(window: np.ndarray, n_half: int, n_shifts: int, along_
 
     along_rows=False: elements are columns (A-lines), correlated over depth -> lateral curve.
     along_rows=True:  elements are rows (depths), correlated over A-lines -> axial curve.
-    Elements i = 0..n_half-1, matching the MATLAB loops.
+    Elements i = 0..n_half-1.
     """
     with np.errstate(invalid="ignore", divide="ignore"):
         c = np.corrcoef(window, rowvar=along_rows)
@@ -284,9 +281,7 @@ def _first_crossing_shift(curve: np.ndarray, threshold: float) -> Optional[float
     """Shift (in samples / lines, fractional) where the curve first drops below `threshold`.
 
     Solved exactly on the straight segment between the last shift at/above the threshold and
-    the first one below it -- the same linear interpolation MATLAB does on a 0.001-shift grid,
-    without the grid (MATLAB also reports one grid step late from its 1-based index; up to
-    0.002 shift in all). None if the curve never drops below the threshold.
+    the first one below it. None if the curve never drops below the threshold.
     """
     with np.errstate(invalid="ignore"):
         below = np.nonzero(curve < threshold)[0]
@@ -323,7 +318,7 @@ def _odd_count(length_mm: float, spacing_mm: float) -> int:
 def _axial_centres(centre_ax: np.ndarray, n_samples: int, half_ax: int, window_length_mm: float,
                    ax_start_mm: Optional[float], ax_end_mm: Optional[float],
                    n_ax_locations: Optional[int], depth_range_mm=None) -> np.ndarray:
-    """Window-centre rows (1-based, as MATLAB): the sample nearest each requested depth on the
+    """Window-centre rows (1-based): the sample nearest each requested depth on the
     centre line, kept inside the image so a full window fits; None -> first / last full window.
     depth_range_mm (top, bottom): additionally, every window lies entirely inside it on the
     centre line (top sample >= top, bottom sample <= bottom; either may be None).
@@ -407,8 +402,7 @@ def _measure_window(env: np.ndarray, r0: int, r1: int, c0: int, c1: int, d_ax: f
         s = _first_crossing_shift(lat_curve, threshold)
         lat_mm[f] = np.nan if s is None else s * d_lat
         s = _first_crossing_shift(ax_curve, threshold)
-        # Never below the threshold -> NaN (MATLAB instead returned max(curve) * spacing / 1000,
-        # a correlation value, not a distance).
+        # Never below the threshold -> NaN.
         ax_mm[f] = np.nan if s is None else s * d_ax
         lat_curves.append(lat_curve)
         ax_curves.append(ax_curve)
@@ -438,14 +432,13 @@ def correlation_lengths(rf_frames: np.ndarray, axial_position_mm: np.ndarray, la
                         lateral_fraction: Optional[float] = None, depth_range_mm=None,
                         line_range: Optional[Sequence[int]] = None,
                         keep_curves: bool = False) -> CorrelationLengths:
-    """Axial and lateral correlation lengths vs. depth (port of CalcAxLatCorrelationCoeffCurves.m),
-    on the centre A-line or averaged across the central part of the image.
-    correlation_length_map() keeps every lateral position separate instead.
+    """Axial and lateral correlation lengths vs. depth, on the centre A-line or averaged across the
+    central part of the image.
 
     Args:
         rf_frames: RF data, (n_samples, n_lines) or (n_frames, n_samples, n_lines), pre-scan-conversion.
         axial_position_mm, lateral_position_mm: (n_samples, n_lines) physical position of every
-            RF sample in mm (as in the MATLAB RFData.mat). Spacings are straight-line distances
+            RF sample in mm. Spacings are straight-line distances
             between neighbouring samples (along the centre line, and from the centre line to its
             left neighbour at each window's depth), so linear, curvilinear and tilted geometry
             are all handled. See positions_from_image() to build these for a QuantUS image.
@@ -457,12 +450,12 @@ def correlation_lengths(rf_frames: np.ndarray, axial_position_mm: np.ndarray, la
         n_ax_locations: approximate number of depths; None -> a window centre every half window.
         threshold: correlation coefficient that defines the length (default 0.5).
         ax_window_factor, lat_window_factor: multipliers for the recommended QUS window
-            (MATLAB: axial 10x, lateral 0.5*10 = 5x).
+            (default: axial 10x, lateral 5x).
         depth_range_mm: (top, bottom) in mm: every measurement window lies entirely inside this
             depth range on the centre line (window edges, not centres -- e.g. (5, 95) keeps the
             ring-down above 5 mm out of every window). Combines with ax_start_mm / ax_end_mm
             (the stricter limit wins); None (default): no limit.
-        lateral_fraction: None (default, as MATLAB): one window per depth, centred on the middle
+        lateral_fraction: None (default): one window per depth, centred on the middle
             A-line. A fraction such as 0.5: windows every half window across the central
             fraction of the A-lines (always including the centre line; only positions whose
             whole window lies inside that region, the centre window always), and every frame at
@@ -476,10 +469,10 @@ def correlation_lengths(rf_frames: np.ndarray, axial_position_mm: np.ndarray, la
     env, axial, lateral = _prepare(rf_frames, axial_position_mm, lateral_position_mm)
     n_frames, n_samples, n_lines = env.shape
 
-    # MATLAB indices are 1-based; *_1 variables keep that convention, *0 are 0-based.
+    # *_1 variables are 1-based indices, *0 are 0-based.
     mid0 = _mround(n_lines / 2) - 1
     centre_ax = axial[:, mid0]  # depth of every sample on the centre line
-    d_ax = _distance_mm(axial, lateral, (2, mid0), (1, mid0))  # MATLAB: CentreAx(3) - CentreAx(2)
+    d_ax = _distance_mm(axial, lateral, (2, mid0), (1, mid0))  # spacing of the first samples on the centre line
 
     win_ax = _odd_count(window_length_mm, d_ax)
     half_ax = (win_ax - 1) // 2
@@ -543,7 +536,7 @@ def correlation_lengths(rf_frames: np.ndarray, axial_position_mm: np.ndarray, la
             curves[name] = arr
 
     return CorrelationLengths(
-        depths_mm=centre_ax[ax_locs_1 - 1],  # depth of each window centre (MATLAB: CentreAx(AxialLocations))
+        depths_mm=centre_ax[ax_locs_1 - 1],  # depth of each window centre
         ax_corr_mm=ax_corr * 2,  # pulse-echo: the axial length is the full width (2x the one-sided crossing)
         lat_corr_mm=lat_corr,
         ax_spacing_mm=float(d_ax),
@@ -570,7 +563,7 @@ def positions_from_image(image_data, n_samples: int, n_lines: int):
     - Sector / curvilinear data (image_data.width set, in degrees): lines fan out over `width`
       degrees about `tilt`, with sample i at radius start_depth + i*axial_res from the apex.
       start_depth is in metres, measured from the sector apex (the loaders already add the
-      probe radius / apex offset: Clarius startDepth1 + radius, VEVO F2 apex_offset + depth).
+      probe radius / apex offset, e.g. Clarius startDepth1 + radius).
       Axial position is measured from the first sample on the centre line.
     - Otherwise linear: image_data.axial / image_data.lateral (mm) if the loader provides them,
       else axial_res / lateral_res spacing.

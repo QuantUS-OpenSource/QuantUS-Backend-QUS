@@ -1,7 +1,5 @@
-"""First-pass power check (port of CalcFirstPassPowerSpectra / FindBWEdges / IntersectFirstPass /
-ROIBandCheck). The port was checked field by field against the MATLAB on the same RFData.mat
-frames (see quantus/seg_loading/correlation_length/README_first_pass.md); these tests pin the behaviour on
-synthetic data."""
+"""Power check (calc_first_pass / find_bw_edges / intersect_first_pass / roi_band_check),
+on synthetic data."""
 
 import warnings
 

@@ -15,7 +15,7 @@ def clarius_L15_config(analysis_path: str, **kwargs) -> RfAnalysisConfig:
     out = RfAnalysisConfig()
 
     # Frequency parameters
-    out.analysis_freq_band = [2e6, 8e6]  # [lower, upper] (Hz), typical analysis range
+    out.analysis_freq_band = [3e6, 8e6]  # [lower, upper] (Hz), typical analysis range
     out.center_frequency = 5e6  # Hz, typical center frequency for Clarius probes
     # Sampling frequency from the scan's rf.yml (fallback 30e6 Hz if it can't be read),
     # and the transducer band up to Nyquist.
@@ -30,11 +30,11 @@ def clarius_L15_config(analysis_path: str, **kwargs) -> RfAnalysisConfig:
     # Windowing parameters - adjusted for smaller windows due to high frequency
     out.ax_win_size = 2  # axial length per window (mm)
     out.ax_win_size_units = WIN_SIZE_UNITS_MM
-    out.lat_win_size = 4  # lateral length per window (mm)
+    out.lat_win_size = 2  # lateral length per window (mm)
     out.lat_win_size_units = WIN_SIZE_UNITS_MM
-    out.window_thresh = 0.5  # % of window area required to be considered in ROI
-    out.axial_overlap = 0.75  # % of window overlap in axial direction
-    out.lateral_overlap = 0.75  # % of window overlap in lateral direction
+    out.window_thresh = 1.0  # fraction of window area required inside the ROI
+    out.axial_overlap = 0.75  # fraction of window overlap in axial direction
+    out.lateral_overlap = 0.75  # fraction of window overlap in lateral direction
 
     # 3D scan parameters
     out.cor_win_size = None  # coronal length per window (mm)

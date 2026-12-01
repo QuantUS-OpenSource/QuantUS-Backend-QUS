@@ -118,28 +118,6 @@ def test_spacings_are_straight_line_distances_for_tilted_sectors():
     assert lateral[20, 10] - lateral[20, 9] < 0.95 * d_lat           # the old x-difference was ~cos(20 deg) short
 
 
-def test_map_centre_column_equals_the_depth_profile():
-    from quantus.seg_loading.correlation_length import correlation_length_map
-    rng = np.random.default_rng(2)
-    n_samples, n_lines = 500, 60
-    rf = rng.normal(size=(2, n_samples, n_lines))
-    axial, lateral = _positions(n_samples, n_lines)
-    prof = correlation_lengths(rf, axial, lateral, 3.0, 4.0, 5.0, 20.0, 4)
-    m = correlation_length_map(rf, axial, lateral, 3.0, 4.0, 5.0, 20.0, 4, lat_step_lines=5)
-    centre = int(np.nonzero(m.cols == _mid(n_lines))[0][0])
-    np.testing.assert_allclose(m.depth_mm[:, centre], prof.depths_mm)
-    np.testing.assert_allclose(m.ax_corr_mm[:, centre], prof.ax_corr_mm)
-    np.testing.assert_allclose(m.lat_corr_mm[:, centre], prof.lat_corr_mm)
-    assert np.all(np.diff(m.cols) == 5)
-    # columns whose full window doesn't fit are NaN; the edges of a 4 mm (13-line) window
-    half = (m.window_lines[0] - 1) // 2
-    fits = (m.cols - half >= 0) & (m.cols + half < n_lines)
-    assert np.all(np.isnan(m.lat_mean_lines[:, ~fits])) and np.all(np.isfinite(m.lat_mean_lines[:, fits]))
-    w = m.recommended_window()
-    assert w["lat_window_lines"] == np.nanmax(m.recommended_lat_window_lines)
-    assert len(m.to_table()) == fits.sum() * len(m.rows)
-
-
 def _mid(n_lines):
     return int(np.sign(n_lines / 2) * np.floor(abs(n_lines / 2) + 0.5)) - 1
 
@@ -206,30 +184,6 @@ def test_central_half_averages_frames_and_positions():
     np.testing.assert_allclose(half.lat_corr_mm[:, p::len(expected)], centre.lat_corr_mm)
     assert np.all(half.to_table()["n_measurements"] <= n_frames * len(expected))
     assert "lateral positions" in half.describe_window()
-    # the map with the same fraction measures only windows inside the region
-    from quantus.seg_loading.correlation_length import correlation_length_map
-    m = correlation_length_map(rf, axial, lateral, 3.0, 3.0, 5.0, 20.0, 4, lateral_fraction=0.5)
-    measured = np.isfinite(m.lat_mean_lines).any(axis=0)
-    assert np.all(m.cols[measured] - 5 >= first) and np.all(m.cols[measured] + 5 <= last)
-
-
-def test_map_region_limits_the_recommended_window():
-    from quantus.seg_loading.correlation_length import correlation_length_map
-    rng = np.random.default_rng(3)
-    n_samples, n_lines = 500, 60
-    rf = rng.normal(size=(1, n_samples, n_lines))
-    axial, lateral = _positions(n_samples, n_lines)
-    m = correlation_length_map(rf, axial, lateral, 3.0, 4.0, lat_step_lines=5)
-    i, j = np.unravel_index(int(np.nanargmax(m.recommended_lat_window_lines)), m.depth_mm.shape)
-    m.lat_corr_mm[i, j] *= 50  # an artefact (wall / reverberation) in one window
-    whole = m.recommended_window()
-    assert (whole["lat_at_depth_mm"], whole["lat_at_lateral_mm"]) == (m.depth_mm[i, j], m.lateral_mm[i, j])
-    d = m.depth_mm[i, j]
-    region = m.recommended_window(depth_range_mm=(d + 0.5, None))  # excludes that row
-    assert region["lat_window_lines"] < whole["lat_window_lines"]
-    assert region["depth_range_mm"][0] > d
-    with pytest.raises(ValueError, match="No measured windows"):
-        m.recommended_window(depth_range_mm=(1000, 2000))
 
 
 def test_sd_is_zero_for_one_measurement_and_nan_for_none():

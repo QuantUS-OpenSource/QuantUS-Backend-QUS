@@ -2,7 +2,7 @@ import logging
 
 from ..decorators import *
 from ....image_loading.utc_loaders.clarius_rf.parser import clarius_sampling_frequency
-from ....data_objs.analysis_config import RfAnalysisConfig, WIN_SIZE_UNITS_WAVELENGTH, WIN_SIZE_UNITS_A_LINES
+from ....data_objs.analysis_config import RfAnalysisConfig, WIN_SIZE_UNITS_MM, WIN_SIZE_UNITS_A_LINES
 
 @extensions()
 def clarius_C3_config(analysis_path: str, **kwargs) -> RfAnalysisConfig:
@@ -28,10 +28,8 @@ def clarius_C3_config(analysis_path: str, **kwargs) -> RfAnalysisConfig:
     out.speed_of_sound = 1540.0  # m/s, standard soft-tissue assumption
 
     # Windowing parameters
-    # Axial in wavelengths rather than a hardcoded mm value, so window size scales with
-    # frequency: wavelength = speed_of_sound/center_frequency.
-    out.ax_win_size = 15  # axial length per window (wavelengths)
-    out.ax_win_size_units = WIN_SIZE_UNITS_WAVELENGTH
+    out.ax_win_size = 6  # axial length per window (mm)
+    out.ax_win_size_units = WIN_SIZE_UNITS_MM
     # Lateral in A-lines directly, since a curvilinear probe's raw beam spacing isn't a fixed
     # mm/beam value (beams fan out from the apex) -- xResRF's mm-based approximation made an
     # 8mm lateral window round up to 264 beams, more than this probe's 192 total, so no window
@@ -39,9 +37,9 @@ def clarius_C3_config(analysis_path: str, **kwargs) -> RfAnalysisConfig:
     # regardless of depth.
     out.lat_win_size = 15  # lateral length per window (A-lines)
     out.lat_win_size_units = WIN_SIZE_UNITS_A_LINES
-    out.window_thresh = 0.95  # % of window area required to be considered in ROI
-    out.axial_overlap = 0.5  # % of window overlap in axial direction
-    out.lateral_overlap = 0.5  # % of window overlap in lateral direction
+    out.window_thresh = 1.0  # fraction of window area required inside the ROI
+    out.axial_overlap = 0.75  # fraction of window overlap in axial direction
+    out.lateral_overlap = 0.75  # fraction of window overlap in lateral direction
     
     out.cor_win_size = None  # coronal length per window (mm)
     out.coronal_overlap = None  # % of window overlap in coronal direction

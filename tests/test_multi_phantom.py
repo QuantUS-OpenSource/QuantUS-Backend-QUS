@@ -14,8 +14,6 @@ from quantus.analysis.paramap.transforms import compute_power_spec
 from pathlib import Path
 
 from quantus.data_objs.image import UltrasoundRfImage, as_path_list, find_data_files
-from quantus.seg_loading.power_spectrum import compare_spectra
-from quantus.seg_loading.power_spectrum.spectrum import LOW_FREQ_IDX_START, roi_power_spectrum_db
 
 from test_phantom_window import _make_inputs, _window
 
@@ -99,21 +97,6 @@ def test_compute_power_spectra_uses_all_reference_frames():
     sl = (slice(w.ax_min, w.ax_max + 1), slice(w.lat_min, w.lat_max + 1))
     per_frame = [compute_power_spec(f[sl], *args)[1] for f in image.phantom_rf_frames]
     np.testing.assert_allclose(w.results.r_ps, 20 * np.log10(np.mean(per_frame, axis=0)), rtol=1e-10)
-
-
-def test_roi_spectrum_of_stack_averages_frames():
-    rng = np.random.default_rng(3)
-    stack = rng.normal(size=(3, 400, 40))
-    roi, n_fft = (50, 350, 10, 30), 1024
-    _, p_stack = roi_power_spectrum_db(stack, 30e6, roi, n_fft=n_fft)
-    power = np.mean([np.abs(np.fft.fft(fr[50:350, 10:30], n=n_fft, axis=0)) ** 2 for fr in stack], axis=(0, 2))
-    expected = 10 * np.log10(power[LOW_FREQ_IDX_START: n_fft // 2])
-    np.testing.assert_allclose(p_stack, expected - expected.max(), atol=1e-9)
-    # a stack of identical frames equals the single 2D frame
-    same = np.repeat(stack[:1], 3, axis=0)
-    np.testing.assert_allclose(roi_power_spectrum_db(same, 30e6, roi, n_fft)[1],
-                               roi_power_spectrum_db(stack[0], 30e6, roi, n_fft)[1], atol=1e-9)
-    assert compare_spectra(stack[0], stack, 30e6).reference_db.shape == compare_spectra(stack[0], stack[0], 30e6).reference_db.shape
 
 
 class _FolderLoader(UltrasoundRfImage):

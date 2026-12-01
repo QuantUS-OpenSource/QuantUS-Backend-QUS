@@ -42,7 +42,7 @@ class RfAnalysisConfig:
 
 Note 3D scan parameters are only required for 3D scans, and can be left as `None` for 2D scans.
 
-Window size units are named constants defined in [quantus/data_objs/analysis_config.py](../data_objs/analysis_config.py): `WIN_SIZE_UNITS_MM` (`"mm"`), `WIN_SIZE_UNITS_WAVELENGTH` (`"number of wavelength"`, converted to mm via `speed_of_sound / center_frequency`), and `WIN_SIZE_UNITS_A_LINES` (`"A-Lines"`, lateral only). They have no defaults, so every 2D config loader must set `ax_win_size_units`, `lat_win_size_units`, and `speed_of_sound` (see `clarius_C3_config.py` for a wavelength/A-line example). Units currently apply to 2D windowing only.
+Window size units are named constants defined in [quantus/data_objs/analysis_config.py](../data_objs/analysis_config.py): `WIN_SIZE_UNITS_MM` (`"mm"`), `WIN_SIZE_UNITS_WAVELENGTH` (`"number of wavelength"`, converted to mm via `speed_of_sound / center_frequency`), and `WIN_SIZE_UNITS_A_LINES` (`"A-Lines"`, lateral only). They have no defaults, so every 2D config loader must set `ax_win_size_units`, `lat_win_size_units`, and `speed_of_sound` (see `clarius_C3_config.py` for an mm/A-line example). Units currently apply to 2D windowing only.
 
 ### Plugin Structure
 

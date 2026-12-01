@@ -1,4 +1,4 @@
-"""Multitaper settings (CheckMTMParameters / DetermineSpectralParameters rules) and the ROI band."""
+"""Multitaper settings (check_mtm_parameters / determine_spectral_parameters) and the ROI band."""
 
 import numpy as np
 import pytest
@@ -39,10 +39,10 @@ def test_nw_rules_round_cap_and_flag():
     assert p.w_mhz == pytest.approx(p.nw * 15 / 113) and p.note == ""
     # a null 0.3 MHz below the band caps W at 0.3 MHz -> NW floor(0.3 T x 2) / 2
     q = determine_spectral_parameters((1.6, 4.4), 5.6, axial, 15.0, avoid_freq=[1.3])
-    assert q.nw == np.floor(0.3 * 113 / 15 * 2) / 2 and q.note.startswith("capped")
+    assert q.nw == np.floor(0.3 * 113 / 15 * 2) / 2 and q.note.startswith("NW lowered")
     # narrow band -> NW < 1.5 flagged
     r = determine_spectral_parameters((2.0, 2.3), 2.0, axial, 15.0)
-    assert r.nw < 1.5 and "single taper" in r.note
+    assert r.nw < 1.5 and "one taper" in r.warning
     with pytest.raises(ValueError):
         determine_spectral_parameters((2.01, 2.05), 5.6, axial, 15.0)
 
@@ -83,8 +83,49 @@ def test_roi_bandwidth_shared_band_and_usable_windows():
 
 
 def test_bw_options_match_determine_bandwidth():
-    # center_freq None = global maximum, as DetermineBandwidth.m
+    # center_freq None = global maximum
     assert bw_options() == dict(avoid_freq=(), search_above=-np.inf, guard=0.0, dip_prominence=np.inf,
                                 center_freq=None)
     assert bw_options([7.5], 0.3)["search_above"] == 7.5
     assert bw_options([7.5], 0.3, center_freq=14.0)["center_freq"] == 14.0
+
+
+def _mtf_two_sided(data, tapers, nfft=1024, max_iter=1000):
+    """The original full-spectrum (all nfft bins) adaptive loop."""
+    from scipy.signal import detrend as _detrend
+    e, v = tapers
+    x = _detrend(np.asarray(data, float), axis=0, type="linear")
+    x = x - x.mean(axis=0, keepdims=True)
+    n, k = x.shape[0], e.shape[1]
+    sk = np.abs(np.fft.fft(e[:, :, None] * x[:, None, :], nfft, axis=0)) ** 2
+    sig2 = np.sum(x * x, axis=0) / n
+    s = (sk[:, 0, :] + sk[:, 1, :]) / 2 if k >= 2 else sk[:, 0, :].copy()
+    s1 = np.zeros_like(s)
+    tol = 0.0005 * sig2 / nfft
+    a = sig2[None, :] * (1 - v)[:, None]
+    active = np.sum(np.abs(s - s1), axis=0) / nfft > tol
+    it = 0
+    while active.any() and it < max_iter:
+        sa, ska, aa = s[:, active], sk[:, :, active], a[:, active]
+        b = sa[:, None, :] / (sa[:, None, :] * v[None, :, None] + aa[None, :, :])
+        wk = b ** 2 * v[None, :, None]
+        s_new = np.sum(wk * ska, axis=1) / np.sum(wk, axis=1)
+        s1[:, active] = sa
+        s[:, active] = s_new
+        active[active] = np.sum(np.abs(s_new - sa), axis=0) / nfft > tol[active]
+        it += 1
+    one = s[:nfft // 2 + 1].copy()
+    one[1:-1] *= 2
+    return one
+
+
+@pytest.mark.parametrize("n, nw", [(129, 5.0), (64, 3.0), (201, 2.5)])
+def test_one_sided_mtf_matches_two_sided(n, nw):
+    """power_spectrum_mtf iterates only bins 0..nfft/2 (real data); same result as the full loop."""
+    from quantus.seg_loading.power_spectrum_mtm.multitaper import dpss_tapers, power_spectrum_mtf
+    rng = np.random.default_rng(0)
+    data = rng.standard_normal((n, 40)) * np.linspace(1, 50, 40)[None, :] + np.sin(np.arange(n) * 0.7)[:, None]
+    tapers = dpss_tapers(n, nw)
+    ref = _mtf_two_sided(data, tapers)
+    got = power_spectrum_mtf(data, tapers, 20.0)
+    assert np.allclose(got, ref, rtol=1e-11, atol=0)

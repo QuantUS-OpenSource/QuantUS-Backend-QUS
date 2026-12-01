@@ -47,7 +47,7 @@ def windows_and_first_pass(image, preset: Optional[str] = None, correlation_kwar
     preset / correlation_kwargs: correlation-length settings (PROBE_PRESETS name and overrides).
     ax_step_mm: first-pass depth step (default 0.2 x the axial window).
     use_image_sampling_frequency: True -> first-pass frequency axis from the image's sampling
-        frequency; False -> from the axial spacing with c = 1540 m/s, as the MATLAB.
+        frequency; False -> from the axial spacing with c = 1540 m/s.
     on_nyquist: passed to calc_first_pass ("error" stops if the signal reaches Nyquist).
     """
     corr = correlation_lengths_from_image(image, source="phantom", preset=preset, **dict(correlation_kwargs or {}))

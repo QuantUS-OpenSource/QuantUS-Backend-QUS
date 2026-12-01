@@ -1,19 +1,16 @@
-"""Multitaper power spectra on a grid of windows (port of the S1Study MATLAB functions, versions of
-2026-11-12/13):
+"""Multitaper power spectra on a grid of windows:
 
-  CreateDPSS                          -> create_dpss
-  PowerSpectrumMTF                    -> power_spectrum_mtf     (Thomson adaptive weights)
-  DefinePowerSpectrumLocations        -> define_power_spectrum_locations
-  ComputePowerSpectra_MTM_Grid(_Reference) -> grid_power_spectra
+  create_dpss                       DPSS tapers
+  power_spectrum_mtf                adaptive multitaper spectrum (Thomson adaptive weights)
+  define_power_spectrum_locations   window grid over the ROI
+  grid_power_spectra                spectra of every window (reference mean, sample)
 
-Kept index-for-index faithful to the MATLAB (1-based rules translated to 0-based indices) so the
-two can be checked against each other on the same RF; see README.md. The zoom-FFT comparison
-periodogram ("Prev") the MATLAB also computes is not ported.
+See README.md.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional, Sequence
+from typing import Optional
 
 import numpy as np
 from scipy.signal import detrend
@@ -28,10 +25,10 @@ def _mround(x):
 
 
 # ---------------------------------------------------------------------------------------------
-# CreateDPSS
+# DPSS tapers
 # ---------------------------------------------------------------------------------------------
 def n_tapers(nw: float) -> int:
-    """Tapers used: max(1, floor(2 NW - 1)) -- well concentrated inside +/-W (CreateDPSS)."""
+    """Tapers used: max(1, floor(2 NW - 1)) -- well concentrated inside +/-W."""
     return max(1, int(np.floor(2 * nw - 1)))
 
 
@@ -44,18 +41,18 @@ def dpss_tapers(n: int, nw: float):
 
 
 def create_dpss(max_n: int, nw: float) -> dict:
-    """{N: (E, V)} for N = max_n down to round(max_n / 2), as CreateDPSS (which stores a cell
-    array indexed from max_n downwards; PowerSpectrumMTF picks the entry for the data length)."""
+    """{N: (E, V)} for N = max_n down to round(max_n / 2); power_spectrum_mtf
+    picks the entry for the data length."""
     return {n: dpss_tapers(n, nw) for n in range(max_n, _mround(max_n / 2) - 1, -1)}
 
 
 # ---------------------------------------------------------------------------------------------
-# PowerSpectrumMTF
+# Adaptive multitaper spectrum
 # ---------------------------------------------------------------------------------------------
 def power_spectrum_mtf(data: np.ndarray, tapers, fs_mhz: float, nfft: int = 1024,
                        max_iter: int = 1000) -> np.ndarray:
-    """Adaptive multitaper power spectrum of every column (A-line) of data, as PowerSpectrumMTF
-    ('Normal', one-sided).
+    """Adaptive multitaper power spectrum of every column (A-line) of data
+    (one-sided).
 
     data: (n_samples, n_lines). tapers: (E, V) for n_samples (dpss_tapers). Each line is
     detrended and its mean removed; S_k = |FFT(E_k x, nfft)|^2; Thomson's adaptive weights are
@@ -70,29 +67,37 @@ def power_spectrum_mtf(data: np.ndarray, tapers, fs_mhz: float, nfft: int = 1024
     n, n_lines = x.shape
     if e.shape[0] != n:
         raise ValueError(f"Tapers are for {e.shape[0]} samples, data has {n}")
+    if n > nfft:
+        raise ValueError(f"Window of {n} samples is longer than nfft = {nfft}: the FFT would drop samples")
     k = e.shape[1]
     x = detrend(x, axis=0, type="linear")
     x = x - x.mean(axis=0, keepdims=True)
-    sk = np.abs(np.fft.fft(e[:, :, None] * x[:, None, :], nfft, axis=0)) ** 2   # (nfft, K, lines)
+    # Real data: the two-sided spectrum is symmetric (bin nfft-j = bin j) and the adaptive update
+    # is per bin, so only bins 0 .. nfft/2 are computed (rfft) and iterated. The two-sided stopping
+    # sum over all nfft bins is the one-sided sum with bins 1 .. nfft/2-1 counted twice (bin_w).
+    sk = np.abs(np.fft.rfft(e[:, :, None] * x[:, None, :], nfft, axis=0)) ** 2  # (nfft/2+1, K, lines)
+    bin_w = np.full(sk.shape[0], 2.0)
+    bin_w[0] = 1.0
+    if nfft % 2 == 0:
+        bin_w[-1] = 1.0
     sig2 = np.sum(x * x, axis=0) / n                                         # (lines,)
-    s = sk[:, 0, :].copy() if k < 2 else (sk[:, 0, :] + sk[:, 1, :]) / 2     # (nfft, lines)
-    s1 = np.zeros_like(s)
+    s = sk[:, 0, :].copy() if k < 2 else (sk[:, 0, :] + sk[:, 1, :]) / 2     # (nfft/2+1, lines)
     tol = 0.0005 * sig2 / nfft
     a = sig2[None, :] * (1 - v)[:, None]                                     # (K, lines)
-    # Each line iterates until its own criterion is met (as the MATLAB per-line loop does);
-    # converged lines are frozen.
-    active = np.sum(np.abs(s - s1), axis=0) / nfft > tol
+    # Each line iterates until its own criterion is met;
+    # converged lines are frozen. (The first test, sum|S - 0|, is always true for nonzero data.)
+    active = bin_w @ np.abs(s) / nfft > tol
     it = 0
     while active.any() and it < max_iter:
-        sa, ska, aa = s[:, active], sk[:, :, active], a[:, active]
-        b = sa[:, None, :] / (sa[:, None, :] * v[None, :, None] + aa[None, :, :])   # (nfft, K, act)
-        wk = b ** 2 * v[None, :, None]
-        s_new = np.sum(wk * ska, axis=1) / np.sum(wk, axis=1)
-        s1[:, active] = sa
-        s[:, active] = s_new
-        active[active] = np.sum(np.abs(s_new - sa), axis=0) / nfft > tol[active]
+        idx = np.flatnonzero(active)
+        sa, ska, aa = s[:, idx], sk[:, :, idx], a[:, idx]
+        b = sa[:, None, :] / (sa[:, None, :] * v[None, :, None] + aa[None, :, :])   # (bins, K, act)
+        wk = b * b * v[None, :, None]
+        s_new = np.einsum("fkl,fkl->fl", wk, ska) / wk.sum(axis=1)
+        s[:, idx] = s_new
+        active[idx] = bin_w @ np.abs(s_new - sa) / nfft > tol[idx]
         it += 1
-    one = s[:nfft // 2 + 1].copy()
+    one = s.copy()
     one[1:-1] *= 2              # computepsd 'onesided' (even nfft): DC and Nyquist not doubled
     return one                  # PSD * SampFreq: computepsd's 1/Fs undone
 
@@ -103,11 +108,11 @@ def mtm_freq_axis(fs_mhz: float, nfft: int = 1024) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------------------------
-# DefinePowerSpectrumLocations
+# Window grid
 # ---------------------------------------------------------------------------------------------
 @dataclass
 class SpectrumGrid:
-    """Window grid (DefinePowerSpectrumLocations outputs). Indices are 0-based and inclusive:
+    """Window grid. Indices are 0-based and inclusive:
     window (i, j) covers samples start_ax[i] .. end_ax[i] and lines start_lat[i, j] .. end_lat[i, j]."""
     position_row: np.ndarray    # (n_ax, n_lat) window centre sample
     start_ax: np.ndarray        # (n_ax, n_lat)
@@ -146,11 +151,11 @@ def define_power_spectrum_locations(axial_position_mm: np.ndarray, lateral_posit
                                     min_overlap_ax: Optional[float] = 0.9, min_overlap_lat: Optional[float] = 0.85,
                                     num_pos_row: Optional[int] = None, num_pos_col: Optional[int] = None,
                                     verbose: bool = False) -> SpectrumGrid:
-    """Grid of power-spectrum windows (port of DefinePowerSpectrumLocations.m, S1Study 2026-11-13).
+    """Grid of power-spectrum windows.
 
     start_ax_mm / end_ax_mm: depth range of the window CENTRES (nearest sample on the centre
-    line). start_lat_line / end_lat_line: range of window-centre lines (1-based, inclusive, as
-    the MATLAB StartLatLine / EndLatLine). Windows are round(ax_window_mm / dz) + 1 samples and
+    line). start_lat_line / end_lat_line: range of window-centre lines (1-based,
+    inclusive). Windows are round(ax_window_mm / dz) + 1 samples and
     round(lat_window_mm / line spacing at that row) + 1 lines. Spacing: so that neighbouring
     windows overlap by at least min_overlap_ax / min_overlap_lat (the lateral one at the row with
     the fewest lines), else num_pos_row / num_pos_col positions. Windows that would run outside
@@ -247,13 +252,15 @@ def define_power_spectrum_locations(axial_position_mm: np.ndarray, lateral_posit
 
 
 # ---------------------------------------------------------------------------------------------
-# ComputePowerSpectra_MTM_Grid(_Reference)
+# Spectra of the grid windows
 # ---------------------------------------------------------------------------------------------
 def grid_power_spectra(rf_frames: np.ndarray, grid: SpectrumGrid, fs_mhz: float, nfft: int = 1024,
-                       tapers=None, progress=None) -> np.ndarray:
+                       tapers=None, progress=None, mask: Optional[np.ndarray] = None) -> np.ndarray:
     """Multitaper spectrum of every grid window, averaged over its lines, then over the frames
-    (ComputePowerSpectra_MTM_Grid_Reference's MeanRefPS; with one frame, the sample's
-    SampPowerSpectra_MTF). rf_frames: (n_frames, n_samples, n_lines) or (n_samples, n_lines).
+    (the mean reference spectrum; with one frame, the sample's spectrum).
+    rf_frames: (n_frames, n_samples, n_lines) or (n_samples, n_lines).
+    mask: (n_ax, n_lat) bool, only these windows are computed (others stay 0), e.g. one frame's
+    own ROI inside a grid over several frames' ROIs.
     Returns (n_ax, n_lat, nfft // 2 + 1), linear."""
     rf = np.asarray(rf_frames, dtype=float)
     if rf.ndim == 2:
@@ -267,11 +274,16 @@ def grid_power_spectra(rf_frames: np.ndarray, grid: SpectrumGrid, fs_mhz: float,
         for i in range(n_ax):
             if progress is not None:
                 progress(f_i * n_ax + i, n_steps)    # progress(done, total): e.g. a GUI progress bar
+            cols = np.arange(n_lat) if mask is None else np.flatnonzero(mask[i])
+            if not cols.size:
+                continue
             # every window of a row covers the same samples, and a line's spectrum depends only
             # on that line: compute each line once per row, then average over each window's lines
-            c0, c1 = int(grid.start_lat[i].min()), int(grid.end_lat[i].max())
+            c0, c1 = int(grid.start_lat[i, cols].min()), int(grid.end_lat[i, cols].max())
             rows = frame[grid.start_ax[i, 0]:grid.end_ax[i, 0] + 1, c0:c1 + 1]
-            line_ps = power_spectrum_mtf(rows, tapers, fs_mhz, nfft)                  # (nfreq, lines)
-            for j in range(n_lat):
+            # tapers: DPSS (E, V) for the multitaper, or an estimator (estimators.SpectrumEstimator) for any method
+            line_ps = (tapers(rows, fs_mhz, nfft) if callable(tapers)
+                       else power_spectrum_mtf(rows, tapers, fs_mhz, nfft))                  # (nfreq, lines)
+            for j in cols:
                 out[i, j] += line_ps[:, grid.start_lat[i, j] - c0:grid.end_lat[i, j] - c0 + 1].mean(axis=1)
     return out / rf.shape[0]

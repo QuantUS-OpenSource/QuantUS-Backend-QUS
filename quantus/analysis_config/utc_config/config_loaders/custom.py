@@ -59,6 +59,7 @@ def custom(analysis_path: str, **kwargs) -> RfAnalysisConfig:
         out.speed_of_sound = kwargs['speed_of_sound']
         out.ax_win_size_units = kwargs['ax_win_size_units']
         out.lat_win_size_units = kwargs['lat_win_size_units']
+        out.precomputed_spectra = kwargs.get("precomputed_spectra")   # Measured from the Data: spectra (optional)
         out.cor_win_size = kwargs.get("cor_win_size", None)
         out.coronal_overlap = kwargs.get("coronal_overlap", None)
 

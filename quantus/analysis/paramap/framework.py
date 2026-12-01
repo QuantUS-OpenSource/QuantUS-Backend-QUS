@@ -6,6 +6,7 @@ from ...data_objs.analysis import Window
 from ...data_objs.analysis_config import WIN_SIZE_UNITS_MM, WIN_SIZE_UNITS_WAVELENGTH, WIN_SIZE_UNITS_A_LINES
 from ..options import get_analysis_types
 from .decorators import PHANTOM_WINDOW_POLICIES
+from .precomputed import NEEDS_OWN_WINDOWS, precomputed_of
 
 class_name = "ParamapAnalysis"
 
@@ -52,7 +53,8 @@ class ParamapAnalysis(ParamapAnalysisBase):
         config_fs = getattr(self.config, "sampling_frequency", None)
         if not image_fs:
             if not config_fs:
-                raise ValueError("Sampling frequency unknown: the scan loader doesn't provide it, so set it in the config.")
+                raise ValueError("Sampling frequency unknown: the scan loader doesn't provide it, "
+                                 "so set it in the config.")
             return
         if not config_fs:
             self.config.sampling_frequency = image_fs
@@ -149,7 +151,9 @@ class ParamapAnalysis(ParamapAnalysisBase):
                     number_of_ones_in_region = len(np.where(mask_vals == True)[0])
                     percentage_ones = number_of_ones_in_region / total_number_of_elements_in_region
                     
-                    if percentage_ones > self.config.window_thresh:
+                    # more than the threshold (as before), or fully inside: a threshold of 1.0 means fully inside
+                    if (percentage_ones > self.config.window_thresh
+                            or number_of_ones_in_region == total_number_of_elements_in_region):
                         # Add ROI to output structure, quantize back to valid distances
                         new_window = Window()
                         new_window.ax_min = int(axial_pos)
@@ -184,6 +188,15 @@ class ParamapAnalysis(ParamapAnalysisBase):
         if len(self.seg_data.seg_mask.shape) == 3: # 3D analysis
             return self.generate_seg_windows_3d()
         
+        pre = precomputed_of(self.config)
+        if pre is not None:
+            # analyses that compute their own spectra in every window (attenuation sub-windows, BSC transmission
+            # compensation) are far too slow on the dense grid: with them selected the whole run works as before
+            # (windows from the config, spectra computed here); otherwise the grid's windows and spectra are used
+            pre.active = not (set(self.function_names) & NEEDS_OWN_WINDOWS)
+            if pre.active:
+                return self._windows_from_precomputed(pre)
+
         self.get_seg_window_lens()
         
         # Some axial/lateral dims
@@ -225,7 +238,8 @@ class ParamapAnalysis(ParamapAnalysisBase):
                 ones_in_region = len(np.where(mask_vals == 1)[0])
                 percentage_ones = ones_in_region / total_elements_in_region
 
-                if percentage_ones > self.config.window_thresh:
+                # more than the threshold (as before), or fully inside: a threshold of 1.0 means fully inside
+                if percentage_ones > self.config.window_thresh or ones_in_region == total_elements_in_region:
                     # Add window to output structure, quantize back to valid distances
                     new_window = Window()
                     new_window.lat_min = int(lateral[lateral_ix])
@@ -233,6 +247,20 @@ class ParamapAnalysis(ParamapAnalysisBase):
                     new_window.ax_min = int(axial[axial_ix])
                     new_window.ax_max = int(axial[axial_ix + ax_pix_size - 1])
                     self.windows.append(new_window)
+
+    def _windows_from_precomputed(self, pre) -> None:
+        """Windows = the precomputed estimate's grid windows of the frame analysed (Measured from the Data),
+        each tagged with its grid index (window.grid_ij) so compute_power_spectra uses its spectra."""
+        pre.analysis_frame = getattr(self.seg_data, "frame", None)
+        n_rows = self.image_data.rf_data.shape[0]
+        self.windows = []
+        for i, j, a0, a1, l0, l1 in pre.windows(pre.analysis_frame, n_rows):
+            w = Window()
+            w.ax_min, w.ax_max, w.lat_min, w.lat_max = a0, a1, l0, l1
+            w.grid_ij = (i, j)
+            self.windows.append(w)
+        if not self.windows:
+            raise ValueError("No windows of the precomputed spectra in this frame")
 
     def compute_window_vals(self, window, full_segmentation=False):
         """Compute parametric map values for a single window.

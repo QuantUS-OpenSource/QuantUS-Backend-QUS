@@ -1,6 +1,6 @@
 """find_bw_edges(center_freq=...): with several lobes, the peak is in the lobe closest to the probe's
 centre frequency instead of the global maximum (e.g. an L20 spectrum split by a dip where the lower
-lobe is louder). Without center_freq the behaviour is unchanged (FindBWEdges.m)."""
+lobe is louder). Without center_freq the global maximum is used."""
 
 import types
 

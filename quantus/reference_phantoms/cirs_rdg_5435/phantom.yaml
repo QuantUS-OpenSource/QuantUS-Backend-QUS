@@ -1,7 +1,6 @@
 name: CIRS RDG 5435
 description: >
-  Reference phantom used with the Vevo F2 in the VEVO_F2_QUS MATLAB workflow
-  (bsc.txt = CIRS_RDG_5435.txt; attenuation from MainScript.m).
+  CIRS RDG 5435 reference phantom.
 
 # attenuation(f) = coef * f_MHz^exp + offset   [dB/cm]
 attenuation:

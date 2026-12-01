@@ -58,9 +58,12 @@ class UltrasoundRfImage:
         self.phantom_rf_data: np.ndarray  # first reference frame, (samples, lines) -- kept for single-frame users
         self.phantom_rf_frames: np.ndarray = None  # every reference frame, (n_frames, samples, lines); 2D loaders only
         self.bmode: np.ndarray
+        # original 0-based cine index of each frame held (set when frames are excluded; None: all)
+        self.frame_indices: np.ndarray = None
         self.axial_res: float # mm/pix
         self.lateral_res: float # mm/pix
-        self.sampling_frequency: float = None # Hz; optional, set by loaders that know it (used by quantus.seg_loading.power_spectrum before a config exists)
+        # Hz; optional, set by loaders that know it (used for spectra before an analysis config exists)
+        self.sampling_frequency: float = None
         self.scan_name = Path(scan_path).stem
         phantom_inputs = as_path_list(phantom_path)
         self.phantom_paths = self._expand_phantom_inputs(phantom_inputs)  # one entry per reference file

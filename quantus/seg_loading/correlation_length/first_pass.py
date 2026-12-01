@@ -1,24 +1,17 @@
 """First-pass power check: where in the image is there enough signal for spectral analysis?
 
-Port of the S1Study / ClariusExVivoVersionTest MATLAB chain (Code_Liver/LiverFirstPassROI.m):
+  calc_first_pass        Hanning-windowed spectra at every depth, averaged over all lines (depth
+                         profile) and over lateral blocks (2-D map); band edges and spectral SNR
+                         for each.
+  find_bw_edges          band edges = noise floor + 10 dB, walking out from the peak, stopping at
+                         notches.
+  intersect_first_pass   blocks usable in BOTH sample and reference.
+  roi_band_check         band of a given ROI from block spectra averaged across the ROI at each
+                         depth.
 
-  CalcFirstPassPowerSpectra  -> calc_first_pass        Hanning-windowed spectra at every depth,
-                                                        averaged over all lines (depth profile) and
-                                                        over lateral blocks (2-D map); band edges and
-                                                        spectral SNR for each.
-  FindBWEdges                -> find_bw_edges           band edges = noise floor + 10 dB, walking out
-                                                        from the peak, stopping at notches.
-  IntersectFirstPass         -> intersect_first_pass    blocks usable in BOTH sample and reference.
-  ROIBandCheck               -> roi_band_check          band of a given ROI from block spectra
-                                                        averaged across the ROI at each depth.
+See README_first_pass.md.
 
-(AutoROIFromFirstPass, the automatic ROI choice, is deliberately not included.)
-
-Kept index-for-index faithful to the MATLAB (1-based rules translated to 0-based indices) so the
-two can be checked against each other on the same RF; tests/test_first_pass.py and
-README_first_pass.md list what was verified and the known differences.
-
-Usable (MATLAB rule of thumb): a band exists and signal power = peak - (noise floor + 10 dB)
+Usable (rule of thumb): a band exists and signal power = peak - (noise floor + 10 dB)
 >= 5 dB, i.e. peak - noise floor >= 15 dB.
 """
 from __future__ import annotations
@@ -31,7 +24,7 @@ import re
 import numpy as np
 from scipy.signal import find_peaks
 
-C_MM_US = 1.540            # speed of sound used by the MATLAB to get fs from the sample spacing
+C_MM_US = 1.540            # speed of sound used to get fs from the sample spacing
 ABOVE_NOISE_DB = 10.0      # band edges sit this far above the noise floor
 MIN_SIGNAL_POWER_DB = 5.0  # peak must clear the band level by this much -> usable
 
@@ -59,7 +52,7 @@ def matlab_hanning(n: int) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------------------------
-# FindBWEdges
+# Band edges
 # ---------------------------------------------------------------------------------------------
 def find_bw_edges(ps: np.ndarray, freq: np.ndarray, above_noise_db: float = ABOVE_NOISE_DB,
                   dip_prominence: float = 6.0, guard: float = 0.0, avoid_freq: Sequence[float] = (),
@@ -68,7 +61,7 @@ def find_bw_edges(ps: np.ndarray, freq: np.ndarray, above_noise_db: float = ABOV
                   noise_pctl: float = 20.0, noise_tol_db: float = 3.0, min_noise_bins: int = 5,
                   center_freq: Optional[float] = None, min_lobe_bins: int = 3, lobe_max_drop_db: float = 6.0,
                   min_lobe_frac: float = 1 / 3):
-    """Band edges of one power spectrum (port of FindBWEdges.m, S1Study 2026-11-13).
+    """Band edges of one power spectrum.
 
     ps: power spectrum, LINEAR units; freq: MHz. Returns (f_low, f_high, info) with info keys
     peak_freq, noise_floor_db, threshold_db, signal_power_db (peak - threshold), dips_mhz,
@@ -83,7 +76,7 @@ def find_bw_edges(ps: np.ndarray, freq: np.ndarray, above_noise_db: float = ABOV
     notch (local minimum >= dip_prominence dB deep); then kept guard MHz clear of notches and
     avoid_freq. NaN edges if no band remains.
 
-    center_freq (MHz, e.g. the probe's transmit frequency; None = as FindBWEdges.m): when the
+    center_freq (MHz, e.g. the probe's transmit frequency; None = global maximum): when the
     spectrum has more than one lobe -- runs of bins above the threshold, split at the detected
     notches and avoid_freq -- the peak is the maximum of the lobe whose maximum is closest to
     center_freq, not the global maximum. Only lobes at least min_lobe_bins wide whose maximum is
@@ -103,7 +96,7 @@ def find_bw_edges(ps: np.ndarray, freq: np.ndarray, above_noise_db: float = ABOV
 
     # ---- peak search
     s_search = np.where(freq >= search_above, s, -np.inf)
-    ip = int(np.argmax(s_search))  # first maximum, as MATLAB max
+    ip = int(np.argmax(s_search))  # first maximum
     peak_val = s_search[ip]
 
     # ---- noise floor
@@ -227,7 +220,7 @@ def find_bw_edges(ps: np.ndarray, freq: np.ndarray, above_noise_db: float = ABOV
 
 
 def _run_bw(ps, freq_axis, avoid_freq, above_noise_db, search_above, with_method=False, center_freq=None):
-    """CalcFirstPassPowerSpectra RunBW: (f_low, f_high, peak_freq, noise_floor, snr = peak - floor)
+    """Band of one spectrum: (f_low, f_high, peak_freq, noise_floor, snr = peak - floor)
     [+ the noise-floor method used, with_method=True]."""
     ps = np.asarray(ps, dtype=float).ravel()
     if np.any(np.isnan(ps)):
@@ -244,11 +237,11 @@ def _run_bw(ps, freq_axis, avoid_freq, above_noise_db, search_above, with_method
 
 
 # ---------------------------------------------------------------------------------------------
-# CalcFirstPassPowerSpectra
+# Power check spectra
 # ---------------------------------------------------------------------------------------------
 @dataclass
 class FirstPass:
-    """Output of calc_first_pass (the variables CalcFirstPassPowerSpectra saves).
+    """Output of calc_first_pass.
 
     Depth profile (n_depths,): mean_ps (n_depths, n_freq), f_low, f_high, peak_freq,
     noise_floor_db, snr_db, signal_power_db, usable. Lateral blocks (n_depths, n_blocks):
@@ -312,12 +305,12 @@ def calc_first_pass(rf_frames: np.ndarray, axial_position_mm: np.ndarray, latera
                     sampling_frequency_mhz: Optional[float] = None, on_nyquist: str = "error",
                     center_freq_mhz: Optional[float] = None,
                     block_lines: Optional[int] = None) -> FirstPass:
-    """First-pass power spectra: depth profile and lateral-block map (port of CalcFirstPassPowerSpectra.m).
+    """Power check spectra: depth profile and lateral-block map.
 
     rf_frames: (n_frames, n_samples, n_lines) or (n_samples, n_lines); every frame's spectra are
         averaged (e.g. all captures of a reference phantom).
     axial_position_mm, lateral_position_mm: (n_samples, n_lines) Cartesian position of every RF
-        sample (positions_from_image), as AxialPosition / LateralPosition in RFData.mat.
+        sample (positions_from_image).
     window_length_mm: axial window (Hanning, odd number of samples, unit energy; FFT length =
         window length). block_width_mm: lateral block width, converted to a fixed number of lines
         with the line spacing at the middle of the depth range (blocks overlap by half).
@@ -325,15 +318,15 @@ def calc_first_pass(rf_frames: np.ndarray, axial_position_mm: np.ndarray, latera
     ax_step_mm: spacing of the window centres; otherwise n_ax_locations depths (one is needed).
     avoid_freq: known notch frequencies (MHz) for find_bw_edges. search_above: restrict the peak
         search to frequencies >= this (MHz), e.g. 7.5 for the L20 13.0.0 upper lobe.
-    sampling_frequency_mhz: None (as MATLAB): fs = 1.540 / 2 / axial sample spacing, i.e. from
-        AxialPosition with c = 1540 m/s. Pass the true fs to use it for the frequency axis
+    sampling_frequency_mhz: None (default): fs = 1.540 / 2 / axial sample spacing, i.e. from
+        the axial positions with c = 1540 m/s. Pass the true fs to use it for the frequency axis
         instead (the two differ when the loader's axial spacing used another sound speed).
     on_nyquist: what to do if the signal band runs up to Nyquist at any depth (the depth-profile
         spectrum has no out-of-band noise plateau above the signal, so the noise floor, SNR and
         band edges are unreliable -- e.g. Clarius L15, fs 20 MHz, imaging depth past ~25 mm):
         "error" (default) raises NyquistError, "warn" issues a NyquistWarning, "ignore" does
         neither. The affected depths are in result.nyquist_limited either way.
-    block_lines: lines per lateral block; None (as MATLAB) -> block_width_mm / the line spacing at
+    block_lines: lines per lateral block; None (default) -> block_width_mm / the line spacing at
         the middle of this image's depth range. Pass the reference's block_lines for the sample
         when the two were acquired at different imaging depths on a sector probe (their mid-depth
         line spacings differ, which would otherwise give different block grids).
@@ -369,7 +362,7 @@ def calc_first_pass(rf_frames: np.ndarray, axial_position_mm: np.ndarray, latera
     npos = nfft // 2 + 1
     freq_axis = np.arange(npos) * fs / nfft
 
-    # ---- window centres (1-based, as MATLAB)
+    # ---- window centres (1-based)
     start_1 = half + 1 if ax_start_mm is None else max(int(np.argmin(np.abs(centre_ax - ax_start_mm))) + 1, half + 1)
     end_1 = n_samples - half if ax_end_mm is None else min(int(np.argmin(np.abs(centre_ax - ax_end_mm))) + 1,
                                                            n_samples - half)
@@ -416,7 +409,7 @@ def calc_first_pass(rf_frames: np.ndarray, axial_position_mm: np.ndarray, latera
         seg = seg - seg.mean(axis=1, keepdims=True)
         x = np.fft.fft(seg * w[None, :, None], nfft, axis=1)
         p = np.abs(x[:, :npos, :]) ** 2
-        p[:, 1:-1, :] *= 2                           # fold negative frequencies (as MATLAB 2:end-1)
+        p[:, 1:-1, :] *= 2                           # fold negative frequencies (bins 1 .. end-1)
         p_line = p.mean(axis=0)                      # (npos, lines), frame-averaged
         mean_ps[d] = p_line.mean(axis=1)
         for b in range(n_blocks):
@@ -491,7 +484,7 @@ def calc_first_pass_from_image(image_data, source: str = "phantom", frames: Opti
                                **kwargs) -> FirstPass:
     """calc_first_pass() on a loaded QuantUS UltrasoundRfImage ("phantom": every reference frame,
     "scan": the scan's frames), with positions from positions_from_image(). The first pass keeps
-    FindBWEdges' global-maximum peak (center_freq_mhz=None): its single-window spectra are speckly,
+    the global-maximum peak (center_freq_mhz=None): its single-window spectra are speckly,
     and the 6 dB notch detection splits one hump into halves, so the lobe rule would only swap halves.
     The lobe rule is used for the multitaper band (power_spectrum_mtm), where spectra are smooth."""
     from .correlation import _frames_from_image, positions_from_image
@@ -502,11 +495,11 @@ def calc_first_pass_from_image(image_data, source: str = "phantom", frames: Opti
 
 
 # ---------------------------------------------------------------------------------------------
-# IntersectFirstPass
+# Sample and reference
 # ---------------------------------------------------------------------------------------------
 @dataclass
 class FirstPassIntersect:
-    """Blocks usable in both the sample (S1) and the reference (L1), as IntersectFirstPass."""
+    """Blocks usable in both the sample and the reference."""
     usable_both_2d: np.ndarray
     signal_power_min_2d: np.ndarray
     f_low_both_2d: np.ndarray
@@ -562,7 +555,7 @@ def _trim_depths(fp: FirstPass, n: int) -> FirstPass:
 def with_usable_level(fp: FirstPass, min_signal_power_db: float) -> FirstPass:
     """The same first pass with another usable level: a depth row / block is usable if it has a band and
     its peak clears the band level (noise floor + above_noise_db) by min_signal_power_db, i.e. peak >=
-    noise floor + above_noise_db + min_signal_power_db (MATLAB: 10 + 5 = 15 dB). Uses the stored signal
+    noise floor + above_noise_db + min_signal_power_db (default 10 + 5 = 15 dB). Uses the stored signal
     powers, so nothing is recomputed; band edges (noise floor + above_noise_db) are unchanged."""
     from dataclasses import replace
     m = float(min_signal_power_db)
@@ -573,7 +566,7 @@ def with_usable_level(fp: FirstPass, min_signal_power_db: float) -> FirstPass:
 
 
 def intersect_first_pass(sample: FirstPass, reference: FirstPass) -> FirstPassIntersect:
-    """Combine sample and reference first passes block by block (port of IntersectFirstPass.m).
+    """Combine sample and reference power checks block by block.
 
     Both must come from calc_first_pass with the same window / block settings. If they cover
     different depths (different imaging depth), the shared leading depth rows are kept; on a
@@ -608,7 +601,7 @@ def intersect_first_pass(sample: FirstPass, reference: FirstPass) -> FirstPassIn
 
 
 # ---------------------------------------------------------------------------------------------
-# ROIBandCheck
+# Band of an ROI
 # ---------------------------------------------------------------------------------------------
 def inpolygon(x, y, xv, yv, tol: float = 1e-9) -> np.ndarray:
     """MATLAB inpolygon (in OR on the boundary) for points x, y and polygon vertices xv, yv."""
@@ -638,7 +631,7 @@ def inpolygon(x, y, xv, yv, tol: float = 1e-9) -> np.ndarray:
 
 @dataclass
 class ROIBand:
-    """Output of roi_band_check (ROIBandCheck R struct)."""
+    """Output of roi_band_check."""
     depths: np.ndarray
     num_blocks: np.ndarray
     f_low_s1: np.ndarray
@@ -660,20 +653,27 @@ class ROIBand:
     rows: np.ndarray  # first-pass depth rows (0-based) with block centres inside the ROI
 
 
-def roi_band_check(intersect: FirstPassIntersect, x_poly, z_poly) -> ROIBand:
-    """Usable band of an ROI valid in both sample and reference (port of ROIBandCheck.m).
+def roi_band_check(intersect: FirstPassIntersect, x_poly, z_poly, require_all_blocks: bool = False,
+                   inside: Optional[np.ndarray] = None) -> ROIBand:
+    """Usable band of an ROI valid in both sample and reference.
 
     For each depth row with block centres inside the polygon (Cartesian mm, inside or on the
     boundary), the block spectra inside are averaged (separately for sample and reference) and
     find_bw_edges is run on each average. Shared band per row = [max f_low, min f_high]; usable =
     a band exists and signal power >= 5 dB in both. ROI band = [max shared f_low, min shared
     f_high] over the usable rows.
+    require_all_blocks: a row is usable only if, in addition, every block of it inside the
+    ROI is usable on its own (intersect.usable_both_2d), so an ROI reaching into not-usable blocks fails
+    those rows even when the row average clears the level.
+    inside: the blocks to use (n_depths, n_blocks), e.g. only those lying entirely inside the ROI
+    (roi.blocks_in_roi); default: block centres inside the polygon.
     """
     s, l = intersect.sample, intersect.reference
-    inside = inpolygon(s.block_x, s.block_z, x_poly, z_poly)
+    if inside is None:
+        inside = inpolygon(s.block_x, s.block_z, x_poly, z_poly)
     rows = np.nonzero(inside.any(axis=1))[0]
     if rows.size == 0:
-        raise ValueError("No block centres inside the ROI - draw a larger ROI.")
+        raise ValueError("No first-pass windows inside the ROI - draw a larger ROI.")
     k = rows.size
     out = {name: np.full(k, np.nan) for name in ("f_low_s1", "f_high_s1", "f_low_l1", "f_high_l1",
                                                   "signal_power_s1", "signal_power_l1")}
@@ -706,6 +706,8 @@ def roi_band_check(intersect: FirstPassIntersect, x_poly, z_poly) -> ROIBand:
     with np.errstate(invalid="ignore"):
         row_usable = (~np.isnan(f_low_row) & (out["signal_power_s1"] >= s.min_signal_power_db)
                       & (out["signal_power_l1"] >= s.min_signal_power_db))
+    if require_all_blocks:
+        row_usable &= np.array([bool(intersect.usable_both_2d[r][inside[r]].all()) for r in rows])
 
     f_low_roi = f_high_roi = bw = d_low = d_high = np.nan
     depths = s.depths[rows]
