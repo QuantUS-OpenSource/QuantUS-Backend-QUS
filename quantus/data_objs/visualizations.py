@@ -71,47 +71,51 @@ class ParamapDrawingBase(ABC):
                 raise NotImplementedError("Scan conversion only implemented for 2D and 3D data.")
             
         
-    def draw_paramap(self, param: str, cmap: list) -> Tuple[np.ndarray, plt.Figure, np.ndarray, np.ndarray]:
-        """Draws RGB parametric map for parameter with a specified colormap and get the legend.
-        """
-        assert hasattr(self.analysis_obj.windows[0].results, param), "Given parameter cannot be found in results"
-        
-        param_vals = []
+    def paramap_display(self) -> str:
+        """How overlapping windows are drawn (visualization kwarg "paramap_display"):
+        "average" (default): every pixel shows the mean of the values of all windows covering it (2D);
+        "window": every pixel shows the value of one window covering it (the last one drawn)."""
+        mode = str(getattr(self, "kwargs", {}).get("paramap_display", "average")).strip().lower()
+        if mode not in ("average", "window"):
+            raise ValueError(f'paramap_display must be "average" or "window", got "{mode}"')
+        return mode
+
+    def average_paramap(self, param: str) -> np.ndarray:
+        """(samples, A-lines) RF-grid map: each pixel = mean of the values of the windows covering it (NaN-valued
+        windows add nothing; NaN where no window with a value covers the pixel)."""
+        shape = np.asarray(self.analysis_obj.image_data.bmode).shape
+        total = np.zeros(shape)
+        count = np.zeros(shape)
         for window in self.analysis_obj.windows:
-            param_val = getattr(window.results, param)
-            param_vals.append(param_val)
-        min_val = min(param_vals); max_val = max(param_vals)
-        if np.isinf(max_val):
-            finite_vals = [v for v in param_vals if np.isfinite(v)]
-            max_val = max(finite_vals) if finite_vals else 0
-        if np.isneginf(min_val):
-            finite_vals = [v for v in param_vals if np.isfinite(v)]
-            min_val = min(finite_vals) if finite_vals else 0
-         
-        idx_map = self.window_idx_map if self.analysis_obj.image_data.sc_bmode is None else self.sc_window_idx_map
-        window_points = np.transpose(np.where(idx_map > 0))
-        colored_paramap = np.zeros(idx_map.shape + (4,), dtype=np.uint8); numerical_paramap = np.full(idx_map.shape, np.nan, dtype=np.float32)
-        windowed_paramap_mask = np.zeros(idx_map.shape, dtype=bool)
-        skipped_indices = []
-        for point in window_points:
-            if int(np.round(idx_map[tuple(point)])) in skipped_indices:
+            val = getattr(window.results, param)
+            if val is None or not np.isfinite(val):
                 continue
-            window = self.analysis_obj.windows[int(np.round(idx_map[tuple(point)])-1)]
-            try:
-                color_ix = int((255 / (max_val-min_val)
-                                     )*(getattr(window.results, param)-min_val)
-                                    ) if min_val != max_val else 125
-            except (ValueError, OverflowError):
-                print(f"Parameter '{param}' not computed properly for window {int(np.round(idx_map[tuple(point)]))}. Skipping...")
-                skipped_indices.append(int(np.round(idx_map[tuple(point)])))
-                continue
-            numerical_paramap[tuple(point)] = getattr(window.results, param)
-            windowed_paramap_mask[tuple(point)] = True
-            colored_paramap[tuple(point)][:3] = (np.array(cmap[color_ix])*255).astype(np.uint8)
-            colored_paramap[tuple(point)][3] = 255
-            
-        # Plot the paramap legend
+            sl = (slice(window.ax_min, window.ax_max + 1), slice(window.lat_min, window.lat_max + 1))
+            total[sl] += val
+            count[sl] += 1
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where(count > 0, total / count, np.nan)
+
+    def _scan_convert_map(self, rf_map: np.ndarray) -> np.ndarray:
+        """RF-grid float map -> scan-converted (same nearest-sample lookup as the window index map); NaN outside."""
+        image_data = self.analysis_obj.image_data
+        convert = lambda arr: np.asarray(scanConvert(arr, image_data.width, image_data.tilt, image_data.start_depth,
+                                                     image_data.end_depth,
+                                                     desiredHeight=image_data.sc_bmode.shape[0])[0].scArr, float)
+        inside = convert(np.isfinite(rf_map).astype(float)) > 0.5
+        sc = convert(np.nan_to_num(rf_map, nan=0.0))
+        return np.where(inside, sc, np.nan)
+
+    @staticmethod
+    def _value_range(param: str, analysis_obj, values) -> Tuple[float, float]:
+        """Colour range: the parameter's fixed range (visualizations/paramap/display.py), else its own values'."""
+        from ..visualizations.paramap.display import value_range   # lazy: display lives beside the framework
+        return value_range(param, analysis_obj, values)
+
+    def _legend(self, cmap: list, min_val: float, max_val: float, unit: str = "") -> plt.Figure:
         fig, ax = plt.subplots(figsize=(2, 10))
+        if unit:
+            ax.set_title(unit, fontsize=14)
         gradient = np.linspace(0, 1, len(cmap)).reshape(-1, 1)
         ax.imshow(gradient, aspect='auto', cmap=mpl.colors.ListedColormap(cmap))
         ax.set_yticks(np.linspace(0, len(cmap), 6))
@@ -123,8 +127,71 @@ class ParamapDrawingBase(ABC):
         ax.spines['bottom'].set_visible(False)
         ax.set_xticks([])
         ax.invert_yaxis()
+        return fig
+
+    def _draw_average_paramap(self, param: str, cmap: list) -> Tuple[np.ndarray, plt.Figure, np.ndarray, np.ndarray]:
+        """draw_paramap's outputs for the "average" display (2D)."""
+        rf_map = self.average_paramap(param)
+        numerical_paramap = (self._scan_convert_map(rf_map) if self.analysis_obj.image_data.sc_bmode is not None
+                             else rf_map).astype(np.float32)
+        windowed_paramap_mask = np.isfinite(numerical_paramap)
+        vals = numerical_paramap[windowed_paramap_mask]
+        min_val, max_val = self._value_range(param, self.analysis_obj, vals)   # values outside: the end colours
+        colored_paramap = np.zeros(numerical_paramap.shape + (4,), dtype=np.uint8)
+        if vals.size:
+            n = len(cmap) - 1
+            ix = (np.full(vals.shape, n // 2) if max_val == min_val
+                  else np.clip(((vals - min_val) / (max_val - min_val) * n).astype(int), 0, n))
+            colored_paramap[windowed_paramap_mask, :3] = (np.asarray(cmap)[ix] * 255).astype(np.uint8)
+            colored_paramap[windowed_paramap_mask, 3] = 255
+        legend = self._legend(cmap, min_val, max_val, self._unit(param))
+        return colored_paramap, legend, numerical_paramap, windowed_paramap_mask
+
+    @staticmethod
+    def _unit(param: str) -> str:
+        from ..visualizations.paramap.display import display_for
+        return display_for(param).unit
+
+    def draw_paramap(self, param: str, cmap: list) -> Tuple[np.ndarray, plt.Figure, np.ndarray, np.ndarray]:
+        """Draws RGB parametric map for parameter with a specified colormap and get the legend.
+        Overlapping windows: see paramap_display ("average" by default for 2D).
+        """
+        assert hasattr(self.analysis_obj.windows[0].results, param), "Given parameter cannot be found in results"
+        if self.paramap_display() == "average" and np.asarray(self.analysis_obj.image_data.bmode).ndim == 2:
+            return self._draw_average_paramap(param, cmap)
         
-        return colored_paramap, fig, numerical_paramap, windowed_paramap_mask
+        param_vals = []
+        for window in self.analysis_obj.windows:
+            param_val = getattr(window.results, param)
+            param_vals.append(param_val)
+        # colour range from the finite values: NaN windows (not computed there) are skipped below, and a NaN first
+        # value would otherwise make Python's min/max NaN and blank the whole map
+        min_val, max_val = self._value_range(param, self.analysis_obj, param_vals)
+         
+        idx_map = self.window_idx_map if self.analysis_obj.image_data.sc_bmode is None else self.sc_window_idx_map
+        window_points = np.transpose(np.where(idx_map > 0))
+        colored_paramap = np.zeros(idx_map.shape + (4,), dtype=np.uint8); numerical_paramap = np.full(idx_map.shape, np.nan, dtype=np.float32)
+        windowed_paramap_mask = np.zeros(idx_map.shape, dtype=bool)
+        skipped_indices = []
+        for point in window_points:
+            if int(np.round(idx_map[tuple(point)])) in skipped_indices:
+                continue
+            window = self.analysis_obj.windows[int(np.round(idx_map[tuple(point)])-1)]
+            try:
+                color_ix = int(np.clip((255 / (max_val-min_val))*(getattr(window.results, param)-min_val), 0, 255)
+                               ) if min_val != max_val else 125
+            except (ValueError, OverflowError):
+                print(f"Parameter '{param}' not computed properly for window {int(np.round(idx_map[tuple(point)]))}. Skipping...")
+                skipped_indices.append(int(np.round(idx_map[tuple(point)])))
+                continue
+            numerical_paramap[tuple(point)] = getattr(window.results, param)
+            windowed_paramap_mask[tuple(point)] = True
+            colored_paramap[tuple(point)][:3] = (np.array(cmap[color_ix])*255).astype(np.uint8)
+            colored_paramap[tuple(point)][3] = 255
+            
+        # Plot the paramap legend
+        legend = self._legend(cmap, min_val, max_val, self._unit(param))
+        return colored_paramap, legend, numerical_paramap, windowed_paramap_mask
 
     @abstractmethod
     def export_visualizations(self):

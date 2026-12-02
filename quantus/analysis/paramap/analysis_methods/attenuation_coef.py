@@ -72,14 +72,29 @@ def attenuation_coef(scan_rf_window: np.ndarray, phantom_rf_window: np.ndarray,
     ps_sample = np.zeros((n_secs, n_fft))  # ROI power spectra
     ps_ref = np.zeros((n_secs, n_fft))     # Phantom power spectra
 
+    # reference spectra cache for this run, kept on the analysed image (analysis_step works on its own copy)
+    cache = image_data.__dict__.setdefault("_attenuation_ref_ps_cache", {})
+    ref_policy = getattr(attenuation_coef, "phantom_window", ("central_lines",))[0]
+
     sec_start_depths = []
     for i, (sec_start_ix, sec_end_ix) in enumerate(zip(sec_start_indices, sec_end_indices)):
         sub_window_rf = scan_rf_window[sec_start_ix:sec_end_ix+1]
         f, ps = compute_power_spec(sub_window_rf, start_frequency, end_frequency, sampling_frequency, n_fft, use_hanning=False)
         ps_sample[i] = ps
         
-        ref_sub_window_rf = phantom_rf_window[sec_start_ix:sec_end_ix+1]
-        _, ref_ps = compute_power_spec(ref_sub_window_rf, start_frequency, end_frequency, sampling_frequency, n_fft, use_hanning=False)
+        # With the "central_lines" reference the slice depends only on the depth rows, so windows in the same rows
+        # share its spectra: computed once per section rows and reused (identical results; most of the run time
+        # otherwise). Any other reference slice depends on the window's A-lines too, so they are part of the key.
+        key = (window.ax_min + sec_start_ix, window.ax_min + sec_end_ix, phantom_rf_window.shape[1],
+               start_frequency, end_frequency, sampling_frequency, n_fft,
+               None if ref_policy == "central_lines" and np.asarray(image_data.bmode).ndim == 2   # 3D: matched
+               else (window.lat_min, window.lat_max, getattr(window, "cor_min", None)))
+        ref_ps = cache.get(key)
+        if ref_ps is None:
+            ref_sub_window_rf = phantom_rf_window[sec_start_ix:sec_end_ix+1]
+            _, ref_ps = compute_power_spec(ref_sub_window_rf, start_frequency, end_frequency, sampling_frequency,
+                                           n_fft, use_hanning=False)
+            cache[key] = ref_ps
         ps_ref[i] = ref_ps
         
         start_depth = (sec_start_ix + window.ax_min)*image_data.axial_res
@@ -90,11 +105,10 @@ def attenuation_coef(scan_rf_window: np.ndarray, phantom_rf_window: np.ndarray,
     spectral_ratios = np.log(ps_sample/ps_ref)
     spectral_ratios = np.nan_to_num(spectral_ratios, 1)
 
-    att_temp = np.zeros((n_fft))
+    # slope of the spectral ratio vs depth at every frequency in one least-squares fit (columns = frequencies;
+    # same result as fitting each frequency on its own)
     nepers_to_db = 8.686
-    for i in range(n_fft):
-        p = np.polyfit(depths, spectral_ratios[:, i], 1)
-        att_temp[i] = nepers_to_db * p[0] / -4
+    att_temp = nepers_to_db * np.polyfit(depths, spectral_ratios, 1)[0] / -4
         
     att_ref = ref_atten*np.pow(f/1e6, ref_atten_exp) + ref_atten_offset
     att = att_temp + att_ref

@@ -35,3 +35,7 @@ Metadata can be added to new segmentation parsing functions using decorators def
 * The `default_gui_kwarg_vals` decorator specifies default values for each keyword argument in `gui_kwargs`.
 
 Note visualization kwargs aren't currently implemented in the GUI, so the `gui_kwargs` are only accessible via the CLI for now.
+
+## Parametric map display
+
+[paramap/display.py](paramap/display.py) sets how each parametric map is shown: a plain-English name and unit, a fixed colour range (values outside it get the end colours, so the same value is the same colour in every image; `None` = the map's own range), the colormap (`COLORMAP`, one for every map), the map's opacity over the B-mode and the colour of the ROI outline drawn on every map. Overlapping windows are averaged pixel by pixel by default (visualization kwarg `paramap_display`: `"average"`, or `"window"` for one window's value per pixel).

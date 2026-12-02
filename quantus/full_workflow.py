@@ -10,6 +10,8 @@ from .analysis.options import get_analysis_types, analysis_args
 from .visualizations.options import get_visualization_types, visualization_args
 from .data_export.options import get_data_export_types, data_export_args
 from .reference_phantoms import expand_reference_phantom_kwargs
+from .data_objs.image import check_reference
+from .plugin_utils import get_plugin_params
 
 DESCRIPTION = """
 QuantUS | Custom US Analysis Workflows
@@ -154,10 +156,14 @@ def core_pipeline(args) -> int:
         print("No analysis functions selected in analysis_funcs; no analysis will be computed.")
     for name in args.analysis_funcs:
         assert analysis_funcs[args.analysis_type].get(name) is not None, f"Function '{name}' not found in {args.analysis_type} analysis type.\nAvailable functions: {', '.join(analysis_funcs[args.analysis_type].keys())}"
-        analysis_kwargs = getattr(analysis_funcs[args.analysis_type][name], 'required_kwargs', [])
-        for kwarg in analysis_kwargs:
-            if kwarg not in args.analysis_kwargs:
-                raise ValueError(f"analysis_kwargs: Missing required keyword argument '{kwarg}' for function '{name}' in {args.analysis_type} analysis type.")
+        # a missing setting takes the method's declared default; only one without a default is an error
+        func = analysis_funcs[args.analysis_type][name]
+        for param in get_plugin_params(func, 'required_kwargs', 'default_kwarg_vals'):
+            if param.name not in args.analysis_kwargs:
+                if not param.has_default:
+                    raise ValueError(f"analysis_kwargs: Missing required keyword argument '{param.name}' for "
+                                     f"function '{name}' in {args.analysis_type} analysis type.")
+                args.analysis_kwargs[param.name] = param.default
 
     # A generic aggregate function (e.g. window_mean/window_median) points at the window
     # plugin it aggregates via analysis_kwargs['source_func'] rather than a static
@@ -188,7 +194,10 @@ def core_pipeline(args) -> int:
                     raise ValueError(f"data_export_kwargs: Missing required keyword argument '{kwarg}' for function '{name}' in {args.data_export_type} data export type.")
     
     # Parsing / data loading
+    allow_mismatch = not bool(args.scan_loader_kwargs.pop('strict_reference_check', False))
+    args.scan_loader_kwargs.pop('allow_reference_mismatch', None)     # accepted and ignored (a warning by default)
     image_data = scan_loader(args.scan_path, args.phantom_path, **args.scan_loader_kwargs) # Load signal data
+    check_reference(image_data, allow_mismatch)  # reference vs sample: warnings (strict_reference_check: raises)
     seg_data = seg_loader(image_data, args.seg_path, scan_path=args.scan_path, phantom_path=args.phantom_path, **args.seg_loader_kwargs) # Load seg data
     config = config_loader(args.config_path, scan_path=args.scan_path, phantom_path=args.phantom_path, **args.config_kwargs) # Load analysis config
     

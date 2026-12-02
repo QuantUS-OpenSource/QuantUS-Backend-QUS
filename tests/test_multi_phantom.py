@@ -96,7 +96,7 @@ def test_compute_power_spectra_uses_all_reference_frames():
     args = (config.transducer_freq_band[0], config.transducer_freq_band[1], config.sampling_frequency, 256)
     sl = (slice(w.ax_min, w.ax_max + 1), slice(w.lat_min, w.lat_max + 1))
     per_frame = [compute_power_spec(f[sl], *args)[1] for f in image.phantom_rf_frames]
-    np.testing.assert_allclose(w.results.r_ps, 20 * np.log10(np.mean(per_frame, axis=0)), rtol=1e-10)
+    np.testing.assert_allclose(w.results.r_ps, 10 * np.log10(np.mean(per_frame, axis=0)), rtol=1e-10)
 
 
 class _FolderLoader(UltrasoundRfImage):

@@ -1576,6 +1576,81 @@ def clarius_sampling_frequency(path: str) -> float:
                     return float(m.group(1)) * {"": 1, "k": 1e3, "M": 1e6, "G": 1e9}[m.group(2)]
     raise ValueError(f"No 'sampling rate' entry in {ymls[0]}")
 
+
+def clarius_software_version(path: str) -> str:
+    """'software version' (e.g. '13.0.0-13049d') from the rf.yml belonging to a Clarius scan path, without loading
+    it. path as clarius_sampling_frequency."""
+    p = Path(path)
+    folder = p.with_name(p.stem + "_extracted") if p.suffix == ".tar" else (p if p.is_dir() else p.parent)
+    ymls = sorted(folder.glob("*rf.yml")) if folder.is_dir() else []
+    if len(ymls) != 1:
+        raise FileNotFoundError(f"Expected exactly 1 rf.yml for {path} (looked in {folder}), found {len(ymls)}")
+    with open(ymls[0], "r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            if line.strip().lower().startswith("software version"):
+                return line.split(":", 1)[1].strip()
+    raise ValueError(f"No 'software version' entry in {ymls[0]}")
+
+###################################################################################
+
+# rf.yml entries that must agree between the sample and the reference (acquisition settings that change the
+# spectra), plus "receive filter" (the focus zones' receive filters). Not compared: time stamp, frame count / rate,
+# software version, the per-line list, size (the shape check covers it) and the rest of "focus" (its depth and
+# transmit frequency repeat "focal depth" / "transmit frequency").
+CLARIUS_COMPARED_SETTINGS = ("probe", "transmit frequency", "transmit pulse", "imaging depth", "focal depth",
+                             "auto gain", "mla", "tgc", "sampling rate", "delay samples", "receive filter")
+
+
+def clarius_rf_settings(path: str) -> dict:
+    """The rf.yml acquisition settings (CLARIUS_COMPARED_SETTINGS) of a Clarius capture.
+
+    path: the *rf.raw, its capture folder, or a .tar (as clarius_sampling_frequency).
+    """
+    p = Path(path)
+    folder = p.with_name(p.stem + "_extracted") if p.suffix == ".tar" else (p if p.is_dir() else p.parent)
+    ymls = sorted(folder.rglob("*rf.yml")) if p.suffix == ".tar" else sorted(folder.glob("*rf.yml"))
+    if len(ymls) != 1:
+        raise FileNotFoundError(f"Expected exactly 1 rf.yml for {path} (looked in {folder}), found {len(ymls)}")
+    with open(ymls[0], "r", encoding="utf-8", errors="ignore") as f:
+        data = yaml.safe_load(f) or {}
+    out = {k: data.get(k) for k in CLARIUS_COMPARED_SETTINGS}
+    filters = []
+    for zone in data.get("focus") or []:
+        for rx in (zone or {}).get("receive") or []:
+            if rx not in filters:
+                filters.append(rx)
+    out["receive filter"] = filters or None
+    return out
+
+
+def _setting_text(value) -> str:
+    if isinstance(value, dict):
+        return ", ".join(f"{k}: {v}" if v is not None else str(k) for k, v in value.items())
+    if isinstance(value, list):
+        return "; ".join(_setting_text(v) for v in value)
+    return "not set" if value is None else str(value)
+
+
+def clarius_settings_mismatches(scan_path: str, phantom_paths) -> list:
+    """One line per rf.yml setting that differs between the sample and any reference capture."""
+    sample = clarius_rf_settings(scan_path)
+    refs = []
+    for p in phantom_paths:
+        q = Path(p)
+        name = q.parent.name if q.suffix == ".raw" else q.stem
+        refs.append((name, clarius_rf_settings(p)))
+    out = []
+    for key in CLARIUS_COMPARED_SETTINGS:
+        differing = {}
+        for name, settings in refs:
+            if settings[key] != sample[key]:
+                differing.setdefault(_setting_text(settings[key]), []).append(name)
+        for value, names in differing.items():
+            which = (names[0] if len(names) == 1 else "all reference captures" if len(names) == len(refs)
+                     else f"{len(names)} of {len(refs)} reference captures: {', '.join(names)}")
+            out.append(f"{key}: sample {_setting_text(sample[key])}, reference {value} [{which}]")
+    return out
+
 ###################################################################################
 
 def clariusRfPhantomParser(ref_folder: str, visualize: bool = False, use_tgc: bool = False,

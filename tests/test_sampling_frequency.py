@@ -4,6 +4,7 @@ ParamapAnalysis fills it into a config that has none and rejects a config that d
 clarius_sampling_frequency reads it from a capture's rf.yml without loading the data.
 """
 
+import numpy as np
 import pytest
 
 from quantus.analysis.paramap.framework import ParamapAnalysis
@@ -84,5 +85,52 @@ def test_precomputed_spectra_are_not_used_for_3d():
     analysis = ParamapAnalysis(image, config, seg, [])
     analysis.seg_data.seg_mask = np.zeros((4, 4, 4), dtype=bool)   # a 3D segmentation
     analysis.generate_seg_windows_3d = lambda: None                 # only the precomputed switch is tested
+    analysis.generate_seg_windows()
+    assert config.precomputed_spectra.active is False
+
+
+class _FakeGrid:
+    """A 2 x 3 grid of 120-row x 12-line windows (what PrecomputedSpectra reads from an estimate's grid)."""
+    def __init__(self):
+        rows, cols = np.meshgrid([150, 250], [12, 24, 36], indexing="ij")
+        self.start_ax, self.end_ax = rows, rows + 119
+        self.start_lat, self.end_lat = cols, cols + 11
+        self.shape = rows.shape
+
+
+class _FakeEstimate:
+    def __init__(self):
+        self.grid = _FakeGrid()
+        self.frames = [0]
+        self.frame_masks = [np.ones(self.grid.shape, bool)]
+        self.freq = np.linspace(0, 15, 301)                       # MHz
+        flat = np.ones(self.grid.shape + (self.freq.size,))
+        self.sample_spectra, self.reference_spectra = flat, flat
+
+    def frame_spectrum(self, k, i, j):
+        return self.sample_spectra[i, j]
+
+
+def test_attenuation_runs_on_the_precomputed_grid_windows():
+    from quantus.analysis.paramap.precomputed import PrecomputedSpectra
+    from quantus.reference_phantoms import expand_reference_phantom_kwargs
+    image, seg, config = _make_inputs()
+    config.precomputed_spectra = PrecomputedSpectra(estimate=_FakeEstimate(), frames=[0])
+    kw = expand_reference_phantom_kwargs({"reference_phantom": "ucsd_l1_s4", "n_secs": 5, "sec_overlap": 0.5,
+                                          "n_fft": 64})
+    analysis = ParamapAnalysis(image, config, seg, ["attenuation_coef"], **kw)
+    analysis.compute_paramaps()
+    assert config.precomputed_spectra.active is True                  # the grid was not switched off
+    got = sorted((w.ax_min, w.ax_max, w.lat_min, w.lat_max) for w in analysis.windows)
+    want = sorted((a, a + 119, l, l + 11) for a in (150, 250) for l in (12, 24, 36))
+    assert got == want                                                # windows = the grid's windows
+    assert all(np.isfinite(w.results.att_coef) for w in analysis.windows)
+
+
+def test_bsc_transmission_compensation_still_uses_config_windows():
+    from quantus.analysis.paramap.precomputed import PrecomputedSpectra
+    image, seg, config = _make_inputs()
+    config.precomputed_spectra = PrecomputedSpectra(estimate=_FakeEstimate(), frames=[0])
+    analysis = ParamapAnalysis(image, config, seg, ["bsc_transmission_compensation"])
     analysis.generate_seg_windows()
     assert config.precomputed_spectra.active is False

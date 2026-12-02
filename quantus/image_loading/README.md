@@ -89,3 +89,7 @@ In addition to the default methods of the `UltrasoundImage` base class, the plug
 | `default_cli_kwarg_vals` | List[Any] | Default values for each keyword argument in `cli_kwargs` |
 
 See the existing [clarius_rf](utc_loaders/clarius_rf/) plugin for an example. Once implemented, this parser will be available from the GUI and CLI to run custom analysis with.
+
+## Reference check
+
+`scan_loading_step` (and the YAML workflow) compares the reference with the sample: the data shape (a reference with fewer depth samples or A-lines than the sample) and, for Clarius, the rf.yml acquisition settings (probe, transmit frequency / pulse, imaging and focal depth, gain settings, TGC, sampling rate, receive filters). The differences are stored on the image (`image_data.reference_mismatches`) and logged as warnings; `strict_reference_check=True` refuses such a reference instead. The GUI shows them before the analysis runs. The analysis skips windows deeper than a smaller reference, and windows on A-lines it lacks when a method reads the reference at the window's own lines.

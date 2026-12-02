@@ -33,7 +33,7 @@ def bsc_single_freq(scan_rf_window: np.ndarray, phantom_rf_window: np.ndarray,
         None. Writes window.results.bsc_single_freq (1/cm-sr).
     """
     freq_arr = window.results.f
-    nps = window.results.nps  # 20*log10(scan power / phantom power)
+    nps = window.results.nps  # 10*log10(scan power / phantom power)
 
     # Required kwargs
     ref_bsc = kwargs['ref_bsc']
@@ -43,9 +43,9 @@ def bsc_single_freq(scan_rf_window: np.ndarray, phantom_rf_window: np.ndarray,
     # Optional kwarg
     frequency = kwargs.get('bsc_freq', config.center_frequency)  # Frequency for backscatter coefficient calculation
 
-    # Spectra are stored as 20*log10 of power, so undo that to get a linear power ratio
+    # Spectra are stored in dB (10*log10 of power): back to a linear power ratio
     index = np.argmin(np.abs(freq_arr - frequency))
-    s_ratio = 10 ** (nps[index] / 20)
+    s_ratio = 10 ** (nps[index] / 10)
 
     # Attenuation at the analysis frequency, dB/cm/MHz -> Np/cm
     db_to_np = np.log(10) / 20

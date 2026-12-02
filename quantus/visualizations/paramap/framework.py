@@ -1,3 +1,4 @@
+import logging
 import pickle
 from pathlib import Path
 from typing import List
@@ -72,7 +73,9 @@ class ParamapVisualizations(ParamapDrawingBase):
             height = paramap.shape[0]*self.analysis_obj.image_data.axial_res
         aspect = width/height
         im = ax.imshow(bmode)
-        im = ax.imshow(paramap)
+        from .display import PARAMAP_ALPHA
+        im = ax.imshow(paramap, alpha=PARAMAP_ALPHA)      # partly transparent: the B-mode shows through
+        self._draw_roi_outline(ax, paramap.shape[:2])
         extent = im.get_extent()
         ax.set_aspect(abs((extent[1]-extent[0])/(extent[3]-extent[2]))/aspect)
         ax.axis('off')
@@ -83,6 +86,21 @@ class ParamapVisualizations(ParamapDrawingBase):
         plt.close(fig)
         plt.close(legend)
         
+    def _draw_roi_outline(self, ax, shape) -> None:
+        """Yellow outline of the ROI (segmentation mask) on a saved 2D map image, in the image's pixels."""
+        from .display import ROI_OUTLINE
+        try:
+            mask = np.asarray(self.analysis_obj.seg_data.seg_mask, float)
+            if mask.ndim != 2:
+                return
+            if self.analysis_obj.image_data.sc_bmode is not None:
+                mask = np.nan_to_num(self._scan_convert_map(np.where(mask > 0.5, 1.0, np.nan)), nan=0.0)
+            if mask.shape != tuple(shape) or not (mask > 0.5).any():
+                return
+            ax.contour(mask, levels=[0.5], colors=ROI_OUTLINE, linewidths=1.0)
+        except Exception as e:                        # an outline must never stop the map from being saved
+            logging.warning(f"ROI outline not drawn: {e}")
+
     def save_general_paramap(self, paramap: np.ndarray, legend: plt.Figure, dest_path: Path) -> None:
         """Saves the parametric map to the specified path.
         
@@ -129,11 +147,15 @@ class ParamapVisualizations(ParamapDrawingBase):
             # Save parametric maps
             params = self.analysis_obj.windows[0].results.__dict__.keys()
             cmap_ix = 0
+            from .display import COLORMAP
+            qus_cmap = plt.get_cmap(COLORMAP)(np.linspace(0, 1, 256))[:, :3]
             windowed_paramap_mask_local = None
             for param in params:
                 if isinstance(getattr(self.analysis_obj.windows[0].results, param), (str, list, np.ndarray)):
                     continue
-                colored_paramap, legend, numerical_paramap, windowed_paramap_mask_local = self.draw_paramap(param, self.cmaps[cmap_ix % len(self.cmaps)])
+                # one colormap for every QUS map (display.COLORMAP), so maps read alike
+                colored_paramap, legend, numerical_paramap, windowed_paramap_mask_local = self.draw_paramap(
+                    param, qus_cmap)
                 self.numerical_paramaps.append(numerical_paramap)
                 self.paramap_names.append(param)
                 cmap_ix += 1

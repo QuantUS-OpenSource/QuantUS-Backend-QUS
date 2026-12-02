@@ -5,10 +5,10 @@ The config carries a PrecomputedSpectra (config.precomputed_spectra). The analys
   - takes its windows from the estimate's grid (windows of the frame analysed: its own ROI's windows), instead of
     building them from the window sizes / overlaps (generate_seg_windows);
   - fills each window's spectra (compute_power_spectra) from the estimate: the frame's sample spectrum and the
-    reference spectrum of that window, in the analysis's units (ps / r_ps = 20 log10 of power, f in Hz,
+    reference spectrum of that window, in the analysis's units (ps / r_ps = 10 log10 of power, f in Hz,
     nps = ps - r_ps). The single window (whole ROI) gets the mean of the frame's window spectra.
-Analyses that need the RF itself (attenuation sub-windows, Nakagami, H-scan, ...) still read the RF of the same
-windows.
+Analyses that need the RF itself (attenuation, whose depth sub-windows are built inside each grid window,
+Nakagami, H-scan, ...) still read the RF of the same windows.
 """
 from __future__ import annotations
 
@@ -18,10 +18,11 @@ from typing import Optional, Sequence
 import numpy as np
 
 TINY = 1e-12          # spectra floored at this fraction of their maximum before the log (DC is ~0 after detrending)
-# analyses that compute their own spectra in every window: with any of them selected, the run does not use the
-# precomputed spectra (windows from the config, spectra computed in the analysis, as before), since the dense
-# grid would make them very slow (attenuation: ~0.75 s per window, thousands of grid windows)
-NEEDS_OWN_WINDOWS = {"attenuation_coef", "bsc_transmission_compensation"}
+# analyses that need windows from the config: with any of them selected, the run does not use the precomputed
+# spectra (windows from the config, spectra computed in the analysis), since the dense grid would make
+# them very slow. attenuation_coef is not one of them: it runs on the grid's windows (the windows of the ROI
+# selection / Measured from the Data) and builds its depth sub-windows inside each one, from the RF.
+NEEDS_OWN_WINDOWS = {"bsc_transmission_compensation"}
 
 
 @dataclass
@@ -78,8 +79,8 @@ class PrecomputedSpectra:
         f = np.asarray(self.estimate.freq, float) * 1e6
         keep = (f >= band_hz[0] - 1e-6) & (f <= band_hz[1] + 1e-6) if band_hz is not None else slice(None)
         floor = TINY * max(float(np.nanmax(ps)), float(np.nanmax(rps)), 1e-300)
-        ps_db = 20 * np.log10(np.maximum(ps[keep], floor))         # QuantUS stores 20 log10 of the power
-        rps_db = 20 * np.log10(np.maximum(rps[keep], floor))
+        ps_db = 10 * np.log10(np.maximum(ps[keep], floor))         # power -> dB, as compute_power_spectra
+        rps_db = 10 * np.log10(np.maximum(rps[keep], floor))
         return f[keep], ps_db, rps_db, ps_db - rps_db
 
     def window_spectra(self, i: int, j: int, band_hz=None):

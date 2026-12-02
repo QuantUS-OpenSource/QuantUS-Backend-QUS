@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 from pathlib import Path
@@ -64,6 +65,10 @@ class UltrasoundRfImage:
         self.lateral_res: float # mm/pix
         # Hz; optional, set by loaders that know it (used for spectra before an analysis config exists)
         self.sampling_frequency: float = None
+        # how the reference differs from the sample (shape, acquisition settings), one line each; filled by the
+        # loader / scan_loading_step (logged as warnings; strict_reference_check=True refuses a mismatch; the GUI
+        # asks before the analysis)
+        self.reference_mismatches: List[str] = []
         self.scan_name = Path(scan_path).stem
         phantom_inputs = as_path_list(phantom_path)
         self.phantom_paths = self._expand_phantom_inputs(phantom_inputs)  # one entry per reference file
@@ -129,3 +134,43 @@ class UltrasoundRfImage:
         if phantom.ndim != 2:
             raise ValueError(f"get_phantom_frames is for 2D data; phantom_rf_data has shape {phantom.shape}")
         return phantom[None]
+
+    def reference_shape_mismatches(self) -> List[str]:
+        """2D: where the reference frames cover less than the sample (fewer depth samples or A-lines). The analysis
+        skips windows outside the reference (ParamapAnalysis); a larger reference is fine."""
+        if getattr(self, "spatial_dims", 2) != 2 or getattr(self, "phantom_rf_data", None) is None:
+            return []
+        ref_samples, ref_lines = self.get_phantom_frames().shape[1:]
+        samples, lines = np.asarray(self.rf_data).shape[-2:]
+        out = []
+        if ref_samples < samples:
+            res = getattr(self, "axial_res", None)
+            mm = f" ({ref_samples * res:.1f} mm vs {samples * res:.1f} mm)" if res else ""
+            out.append(f"The reference has fewer depth samples than the sample: {ref_samples} vs {samples}{mm}. "
+                       "Analysis windows deeper than the reference will be skipped.")
+        if ref_lines < lines:
+            out.append(f"The reference has fewer A-lines than the sample: {ref_lines} vs {lines}. "
+                       "Analysis windows on A-lines outside the reference will be skipped.")
+        return out
+
+
+class ReferenceMismatchError(ValueError):
+    """The reference phantom data do not match the sample (scan_loading_step with strict_reference_check=True)."""
+
+    def __init__(self, mismatches: List[str]):
+        self.mismatches = list(mismatches)
+        super().__init__("The reference does not match the sample:\n  - " + "\n  - ".join(self.mismatches)
+                         + "\n(strict_reference_check=True was given; leave it out to load it with warnings.)")
+
+
+def check_reference(image_data: UltrasoundRfImage, allow_mismatch: bool = True) -> List[str]:
+    """Collect how the reference differs from the sample (the loader's settings check + the shape check) into
+    image_data.reference_mismatches. allow_mismatch (default): log each difference as a warning and go on;
+    False: raise ReferenceMismatchError if there is any."""
+    found = list(getattr(image_data, "reference_mismatches", None) or []) + image_data.reference_shape_mismatches()
+    image_data.reference_mismatches = list(dict.fromkeys(found))   # each once (safe to call again)
+    if image_data.reference_mismatches and not allow_mismatch:
+        raise ReferenceMismatchError(image_data.reference_mismatches)
+    for m in image_data.reference_mismatches:
+        logging.warning(f"Reference differs from the sample: {m}")
+    return image_data.reference_mismatches

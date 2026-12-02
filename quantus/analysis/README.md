@@ -97,3 +97,19 @@ data_export_funcs:
 ```
 
 `analysis_funcs` lists exactly the functions to run (plus their dependencies); an empty or missing list runs no analysis functions.
+
+## Attenuation methods
+
+Three methods estimate attenuation with the spectral difference method (the slope of ln(sample / reference power) against depth at every frequency of the analysis band, with the reference phantom's attenuation added back):
+
+* `attenuation_coef` (window): sub-windows inside each window; noisy per window unless the windows are tall, reliable as a scan average (`ac_scan_stats`).
+* `attenuation_column` (aggregate): one estimate per column of windows, fitted over the column's full depth. With Measured from the Data spectra (`config.precomputed_spectra`) the columns are the grid's columns, otherwise windows at the same lateral position. Writes `att_col_*` maps (attenuation at `att_wanted_freq_mhz`, linear slope / intercept, specific attenuation, power law `a * f^b`) and their mean / median; CSV export `attenuation_column_stats`.
+* `attenuation_block` (aggregate): a depth profile from overlapping depth blocks in each column, each at least `att_block_wavelengths` wavelengths (default 50) deep and overlapping by `att_block_overlap` percent (default 75); every window gets the mean of the blocks containing it. Writes `att_blk_*`; CSV export `attenuation_block_stats`.
+
+A column that the ROI splits into separate pieces (an outline drawn around a vessel, say) is fitted piece by piece, and blocks never cross a gap, so tissue left out of the ROI never enters an estimate.
+
+## Power spectra
+
+`compute_power_spectra` stores `ps`, `r_ps` and `nps = ps - r_ps` as 10 log10 of power (dB). With Measured from the Data spectra it passes those on; otherwise `spectrum_method` chooses the estimator: `zoom_hann` (default: Hann window, zoom FFT of `n_fft` points over the transducer band) or one of the Measured from the Data estimators (`multitaper`, `hann`, `welch`, `rectangular`; 1024-point FFT) for comparisons with them.
+
+A setting a method declares with a default (`required_kwargs` + `default_kwarg_vals`) may be left out of a config: `analysis_step` and the YAML workflow fill in the default.

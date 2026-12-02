@@ -1,3 +1,4 @@
+import logging
 import numpy as np
 from typing import List
 
@@ -9,6 +10,9 @@ from .decorators import PHANTOM_WINDOW_POLICIES
 from .precomputed import NEEDS_OWN_WINDOWS, precomputed_of
 
 class_name = "ParamapAnalysis"
+
+# methods that read the reference at the window's own A-lines without declaring a phantom_window policy
+SAME_LINE_REFERENCE_FUNCS = {"hscan", "bsc_stft"}
 
 def get_phantom_window_policy(function) -> str:
     """The @phantom_window policy a function declared, defaulting to "matched"."""
@@ -195,12 +199,13 @@ class ParamapAnalysis(ParamapAnalysisBase):
         
         pre = precomputed_of(self.config)
         if pre is not None:
-            # analyses that compute their own spectra in every window (attenuation sub-windows, BSC transmission
-            # compensation) are far too slow on the dense grid: with them selected the whole run works as before
-            # (windows from the config, spectra computed here); otherwise the grid's windows and spectra are used
+            # BSC transmission compensation (NEEDS_OWN_WINDOWS) is far too slow on the dense grid: with it selected
+            # the whole run uses the config's windows and computes the spectra here; otherwise the grid's
+            # windows and spectra are used (attenuation_coef builds its sub-windows inside the grid windows)
             pre.active = not (set(self.function_names) & NEEDS_OWN_WINDOWS)
             if pre.active:
-                return self._windows_from_precomputed(pre)
+                self._windows_from_precomputed(pre)
+                return self._drop_windows_outside_reference()
 
         self.get_seg_window_lens()
         
@@ -252,6 +257,44 @@ class ParamapAnalysis(ParamapAnalysisBase):
                     new_window.ax_min = int(axial[axial_ix])
                     new_window.ax_max = int(axial[axial_ix + ax_pix_size - 1])
                     self.windows.append(new_window)
+        self._drop_windows_outside_reference()
+
+    def _uses_reference_lines(self) -> bool:
+        """True if a method of this run reads the reference at the window's own A-lines: compute_power_spectra
+        (unless the precomputed spectra are used), hscan and bsc_stft (the whole-ROI reference slice), and any
+        method declaring a "matched" reference policy. attenuation_coef / bsc_transmission_compensation use the
+        reference's central lines, and the other methods do not read the reference."""
+        pre = precomputed_of(self.config)
+        for name, function in zip(self.ordered_func_names, self.ordered_funcs):
+            if name == "compute_power_spectra":
+                if pre is None or not getattr(pre, "active", True):
+                    return True
+            elif name in SAME_LINE_REFERENCE_FUNCS:
+                return True
+            elif getattr(function, "phantom_window", ("",))[0] in ("matched", "matched_all_frames"):
+                return True
+        return False
+
+    def _drop_windows_outside_reference(self) -> None:
+        """2D, a reference smaller than the sample (allowed at loading: image_data.reference_mismatches): skip
+        windows deeper than the reference frames, and windows on A-lines they don't have when a method of the run
+        reads the reference at the window's own lines (_uses_reference_lines). n_windows_outside_reference = how
+        many were skipped."""
+        self.n_windows_outside_reference = 0
+        if getattr(self.image_data, "phantom_rf_data", None) is None:
+            return
+        ref_samples, ref_lines = self.image_data.get_phantom_frames().shape[1:]
+        lines_too = self._uses_reference_lines()
+        inside = [w for w in self.windows if w.ax_max < ref_samples and (not lines_too or w.lat_max < ref_lines)]
+        self.n_windows_outside_reference = len(self.windows) - len(inside)
+        if not self.n_windows_outside_reference:
+            return
+        if not inside:
+            raise ValueError(f"Every analysis window lies outside the reference data ({ref_samples} samples x "
+                             f"{ref_lines} A-lines): choose a reference that covers the ROI.")
+        logging.warning(f"{self.n_windows_outside_reference} of {len(self.windows)} analysis windows lie outside "
+                        f"the reference data ({ref_samples} samples x {ref_lines} A-lines) and were skipped.")
+        self.windows = inside
 
     def _windows_from_precomputed(self, pre) -> None:
         """Windows = the precomputed estimate's grid windows of the frame analysed (Measured from the Data),

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 # Third-Party Library Imports
+import logging
 import os
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from pathlib import Path
 from ....data_objs.image import UltrasoundRfImage
 import numpy as np
 
-from .parser import ClariusTarUnpacker, clariusRfParserWrapper, clariusRfPhantomParser
+from .parser import ClariusTarUnpacker, clariusRfParserWrapper, clariusRfPhantomParser, clarius_settings_mismatches
 
 class EntryClass(UltrasoundRfImage):
     """
@@ -87,6 +88,12 @@ class EntryClass(UltrasoundRfImage):
                                  "all reference files must use the same probe and depth settings.")
             ref_frames.append(extra)
         self.phantom_rf_frames = np.concatenate(ref_frames, axis=0)  # (n_frames, samples, lines)
+        # acquisition settings that differ between the sample and the references (scan_loading_step asks to confirm)
+        try:
+            self.reference_mismatches = clarius_settings_mismatches(scan_raw_dir, phantom_raw_dirs)
+        except Exception as e:   # e.g. no / several / malformed rf.yml: not a mismatch; the shape check still runs
+            logging.warning(f"Could not compare the sample and reference acquisition settings (rf.yml): {e}")
+            self.reference_mismatches = []
         self.bmode = imgData.bMode
         
         # Calculate resolutions

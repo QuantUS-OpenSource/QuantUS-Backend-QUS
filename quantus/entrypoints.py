@@ -9,6 +9,8 @@ from .analysis.options import get_analysis_types
 from .visualizations.options import get_visualization_types
 from .data_export.options import get_data_export_types
 from .reference_phantoms import expand_reference_phantom_kwargs
+from .data_objs.image import check_reference
+from .plugin_utils import get_plugin_params
 
 DESCRIPTION = """
 QuantUS | Custom US Analysis Workflows
@@ -38,8 +40,14 @@ def scan_loading_step(scan_type: str, scan_path: str, phantom_path: str, **scan_
         print(f"Available parsers: {', '.join(scan_loaders.keys())}")
         return 1
     
+    # a reference that does not match the sample (fewer samples / A-lines, different acquisition settings): each
+    # difference is logged as a warning (the GUI asks the user before the analysis; the analysis skips windows
+    # outside a smaller reference); strict_reference_check=True refuses it instead
+    allow_mismatch = not bool(scan_loader_kwargs.pop('strict_reference_check', False))
+    scan_loader_kwargs.pop('allow_reference_mismatch', None)          # accepted and ignored (a warning by default)
     image_data: UltrasoundRfImage = scan_loader(scan_path, phantom_path, **scan_loader_kwargs)
     image_data.spatial_dims = scan_loaders[scan_type]['spatial_dims']
+    check_reference(image_data, allow_mismatch)
     return image_data
 
 def seg_loading_step(seg_type: str, image_data: UltrasoundRfImage, seg_path: str, 
@@ -133,10 +141,14 @@ def analysis_step(analysis_type: str, image_data: UltrasoundRfImage, config: RfA
     for name in analysis_funcs:   
         if name not in all_analysis_funcs[analysis_type]:
             raise ValueError(f"Function '{name}' not found in {analysis_type} analysis type.\nAvailable functions: {', '.join(all_analysis_funcs[analysis_type].keys())}")
-        required_analysis_kwargs = all_analysis_funcs[analysis_type][name].required_kwargs if hasattr(all_analysis_funcs[analysis_type][name], 'required_kwargs') else []
-        for kwarg in required_analysis_kwargs:
-            if kwarg not in analysis_kwargs:
-                raise ValueError(f"analysis_kwargs: Missing required keyword argument '{kwarg}' for function '{name}' in {analysis_type} analysis type.")
+        # a missing setting takes the method's declared default; only one without a default is an error
+        func = all_analysis_funcs[analysis_type][name]
+        for param in get_plugin_params(func, 'required_kwargs', 'default_kwarg_vals'):
+            if param.name not in analysis_kwargs:
+                if not param.has_default:
+                    raise ValueError(f"analysis_kwargs: Missing required keyword argument '{param.name}' for "
+                                     f"function '{name}' in {analysis_type} analysis type.")
+                analysis_kwargs[param.name] = param.default
         supported_spatial_dims = all_analysis_funcs[analysis_type][name].supported_spatial_dims if hasattr(all_analysis_funcs[analysis_type][name], 'supported_spatial_dims') else []
         if image_data.spatial_dims not in supported_spatial_dims:
             raise ValueError(f"Function '{name}' does not support {image_data.spatial_dims}D data.\nSupported dimensions: {', '.join(map(str, supported_spatial_dims))}")
