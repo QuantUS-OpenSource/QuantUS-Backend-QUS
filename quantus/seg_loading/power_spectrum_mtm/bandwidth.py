@@ -24,14 +24,19 @@ from ..correlation_length.first_pass import find_bw_edges, inpolygon
 MIN_SIGNAL_POWER_DB = 5.0
 
 
-def bw_options(avoid_freq: Sequence[float] = (), w_mhz: float = 0.0, center_freq: Optional[float] = None) -> dict:
+def bw_options(avoid_freq: Sequence[float] = (), w_mhz: float = 0.0, center_freq: Optional[float] = None,
+               passband: Optional[dict] = None) -> dict:
     """find_bw_edges options: avoid_freq, search_above = max(avoid_freq) (or
     -inf), guard = W (the multitaper smoothing spreads a null over +/-W), no automatic notch
     detection (dip_prominence = inf). center_freq (MHz): with several lobes above the threshold,
-    use the lobe closest to it (find_bw_edges); None = global maximum."""
+    use the lobe closest to it (find_bw_edges); None = global maximum. passband: the RF was band-pass
+    filtered, RfBandpass.as_dict() plus fs_mhz (find_bw_edges)."""
     avoid = tuple(np.atleast_1d(np.asarray(avoid_freq, dtype=float)).ravel())
-    return dict(avoid_freq=avoid, search_above=max(avoid) if avoid else -np.inf, guard=float(w_mhz),
+    opts = dict(avoid_freq=avoid, search_above=max(avoid) if avoid else -np.inf, guard=float(w_mhz),
                 dip_prominence=np.inf, center_freq=center_freq)
+    if passband is not None:
+        opts["passband"] = dict(passband)
+    return opts
 
 
 def window_bands(spectra: np.ndarray, freq: np.ndarray, mask: Optional[np.ndarray] = None, **options):

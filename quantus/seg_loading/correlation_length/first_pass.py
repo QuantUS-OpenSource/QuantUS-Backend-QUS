@@ -26,6 +26,7 @@ from scipy.signal import find_peaks
 
 C_MM_US = 1.540            # speed of sound used to get fs from the sample spacing
 ABOVE_NOISE_DB = 10.0      # band edges sit this far above the noise floor
+PASSBAND_FLOOR_DB = -40.0  # band-pass filtered RF: bins where the filter is deeper than this are not used for edges
 MIN_SIGNAL_POWER_DB = 5.0  # peak must clear the band level by this much -> usable
 
 
@@ -60,7 +61,7 @@ def find_bw_edges(ps: np.ndarray, freq: np.ndarray, above_noise_db: float = ABOV
                   noise_method: str = "plateau", noise_band: Optional[Sequence[float]] = None,
                   noise_pctl: float = 20.0, noise_tol_db: float = 3.0, min_noise_bins: int = 5,
                   center_freq: Optional[float] = None, min_lobe_bins: int = 3, lobe_max_drop_db: float = 6.0,
-                  min_lobe_frac: float = 1 / 3):
+                  min_lobe_frac: float = 1 / 3, passband: Optional[Sequence[float]] = None):
     """Band edges of one power spectrum.
 
     ps: power spectrum, LINEAR units; freq: MHz. Returns (f_low, f_high, info) with info keys
@@ -85,11 +86,24 @@ def find_bw_edges(ps: np.ndarray, freq: np.ndarray, above_noise_db: float = ABOV
     dip splits an L20 spectrum and the lower lobe happens to be louder. The noise floor is still
     found from the global maximum. info: lobes_mhz (each lobe's (f_low, f_high, f_peak)) and
     peak_rule ('global maximum' or 'lobe closest to ... MHz').
+
+    passband: the RF was band-pass filtered (image_loading.rf_bandpass): a dict of RfBandpass.as_dict() plus
+    fs_mhz. The filter's known response is divided out where it is at most PASSBAND_FLOOR_DB deep (bins below that
+    are dropped), so its stopband is not mistaken for the noise floor; the band found is then kept inside the
+    passband (low_mhz - high_mhz; low / high_limited_by 'band-pass').
     """
     ps = np.asarray(ps, dtype=float).ravel()
     freq = np.asarray(freq, dtype=float).ravel()
     if drop_edge_bins:
         ps, freq = ps[1:-1], freq[1:-1]
+    if passband is not None:
+        from ...image_loading.rf_bandpass import RfBandpass
+        bp = RfBandpass.from_dict(passband)
+        gain_db = bp.response_db(freq, float(passband["fs_mhz"]))      # power gain of the zero-phase filter
+        keep = gain_db > PASSBAND_FLOOR_DB
+        if np.count_nonzero(keep) < 3:
+            raise ValueError(f"The band-pass {bp.low_mhz:g}-{bp.high_mhz:g} MHz holds fewer than 3 frequency bins")
+        ps, freq = ps[keep] / 10 ** (gain_db[keep] / 10), freq[keep]
     with np.errstate(divide="ignore"):
         s = 10 * np.log10(ps)
     n = s.size
@@ -207,6 +221,11 @@ def find_bw_edges(ps: np.ndarray, freq: np.ndarray, above_noise_db: float = ABOV
             f_low, low_by = float(a + guard), f"notch {a:.2f} MHz + guard"
         elif a > freq[ip] and f_high > a - guard:
             f_high, high_by = float(a - guard), f"notch {a:.2f} MHz - guard"
+    if passband is not None:                       # band-pass filtered RF: the band stays inside the passband
+        if f_low < bp.low_mhz:
+            f_low, low_by = float(bp.low_mhz), "band-pass"
+        if f_high > bp.high_mhz:
+            f_high, high_by = float(bp.high_mhz), "band-pass"
     if f_high <= f_low:
         f_low = f_high = np.nan
 

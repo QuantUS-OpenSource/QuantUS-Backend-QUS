@@ -127,6 +127,11 @@ def save_roi_mat(pkl_path, roi_info: dict, vertices_mm=None) -> Path:
             roi[field] = float(roi_info[key])
     if roi_info.get("All Rows Usable") is not None:
         roi["AllRowsUsable"] = bool(roi_info["All Rows Usable"])
+    bandpass = roi_info.get("RF Bandpass")           # zero-phase Butterworth band-pass applied to the RF (manual ROI)
+    if bandpass:
+        roi.update({"bandpass_low_MHz": float(bandpass["low_mhz"]), "bandpass_high_MHz": float(bandpass["high_mhz"]),
+                    "bandpass_order": float(bandpass.get("order", 4)),
+                    "bandpass_reference": bool(bandpass.get("reference", True))})
     if roi_info.get("Frame") is not None:
         roi["frame"] = float(roi_info["Frame"]) + 1
     if roi_info.get("Frames"):
