@@ -23,6 +23,10 @@ from tqdm import tqdm
 from .objects import DataOutputStruct, InfoStruct
 from ..transforms import scanConvert
 
+# probe_at_bottom "auto": curved probes up to this radius are endocavity probes, shown with the probe at the bottom
+# (Clarius endocavity: radius 10 mm; the C3 is 45 mm)
+ENDOCAVITY_MAX_RADIUS_MM = 15.0
+
 # Logging setup
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logging.disable(logging.INFO)
@@ -546,7 +550,8 @@ class ClariusParser():
     ###################################################################################
     
     def __init__(self, rf_raw_path: str, env_tgc_yml_path: str, rf_yml_path: str, 
-                visualize: bool=False, use_tgc: bool=False, start_depth_factor: float | None = None):
+                visualize: bool=False, use_tgc: bool=False, start_depth_factor: float | None = None,
+                probe_at_bottom: bool | str | None = "auto"):
         # Make sure all inputted files exist
         assert Path(rf_raw_path).exists() and Path(rf_yml_path).exists(), \
                 "One or more input files do not exist. Please check the paths."
@@ -557,6 +562,7 @@ class ClariusParser():
         self.visualize = visualize
         self.use_tgc = use_tgc
         self.start_depth_factor = start_depth_factor
+        self.probe_at_bottom = probe_at_bottom
 
         # yml files path
         assert rf_yml_path.endswith("_rf.yml"), "The rf_yml_path must end with .yml or .yaml"
@@ -870,14 +876,44 @@ class ClariusParser():
             - delay_samples: Number of delay samples before the valid signal starts.
         """
         trimmed_signal_length = self.rf_raw_data_3d.shape[1]
-        delay_samples = self.rf_yml_obj.rf_delay_samples
-        imaging_depth_mm = self.extract_first_num(self.rf_yml_obj.rf_imaging_depth)
+        delay_samples = int(self.rf_yml_obj.rf_delay_samples or 0)
 
-        # Compute full depth array
+        # Sample k of the full signal (delay samples included) is at k * c / (2 fs), as Clarius's own scan
+        # converter places it (see sample_spacing_mm). The yml "imaging depth" is the displayed depth, not the
+        # depth of the last sample: spreading it over the samples made the depth scale 0.1-1.3 % short.
         full_signal_length = trimmed_signal_length + delay_samples
-        depth_array_mm = np.linspace(0, imaging_depth_mm, full_signal_length, dtype=np.float16)
+        depth_array_mm = np.arange(full_signal_length) * self.sample_spacing_mm()
 
         return depth_array_mm, trimmed_signal_length, delay_samples
+
+    def sample_spacing_mm(self) -> float:
+        """Depth between RF samples along a line (mm): c / (2 fs), the rule of Clarius's own scan converter
+        (github.com/clariusdev/research, common/python/scanconvert.py: a sample's depth is
+        (delay samples + sample) / sampling rate * c / 2). c: the rf.yml's speed of sound if it gives one,
+        else 1540 m/s."""
+        fs_hz = self.extract_first_num(str(self.rf_yml_obj.rf_sampling_rate)) * 1e6
+        c = self.rf_yml_obj.rf_speed_of_sound or self.SPEED_OF_SOUND
+        return float(c) / (2 * fs_hz) * 1000
+
+    def _probe_at_bottom(self) -> bool:
+        """Show the scan-converted image with the probe at the bottom (flipped top to bottom: probe at the bottom,
+        left / right as on the Clarius display), as endocavity (transrectal) images are read. probe_at_bottom: True / False, or
+        "auto" (default; also None or an empty string): on for a curved probe of radius <= 15 mm (the
+        endocavity probe, radius 10 mm; the C3 is 45 mm)."""
+        value = self.probe_at_bottom
+        if isinstance(value, str):
+            text = value.strip().lower()
+            if text in ("", "auto", "none"):
+                value = None
+            elif text in ("true", "yes", "1"):
+                value = True
+            elif text in ("false", "no", "0"):
+                value = False
+            else:
+                raise ValueError(f'probe_at_bottom must be True, False or "auto", got "{self.probe_at_bottom}"')
+        if value is None:
+            return 0 < self._probe_radius_mm() <= ENDOCAVITY_MAX_RADIUS_MM
+        return bool(value)
 
     ###################################################################################
     
@@ -972,16 +1008,19 @@ class ClariusParser():
             self.scan_converted = True
         else:
             self.scan_converted = False
-            
-        self.clarius_info_struct.endDepth1 = self.extract_first_num(self.rf_yml_obj.rf_imaging_depth) / 1000 # [m]
+
+        # Depths of the first and last row of the full signal (delay samples prepended in set_full_signal, so row
+        # 0 is at depth 0): row k at k * c / (2 fs), as full_depth_mm. Earlier versions put the last row at the yml
+        # "imaging depth" and the first at the first recorded sample's share of it, which with delay samples
+        # placed the prepended rows below depth 0.
+        self.clarius_info_struct.endDepth1 = float(self.full_depth_mm[-1]) / 1000  # [m]
         if self.start_depth_factor is None:
-            # Recorded samples start after the delay samples prepended in set_full_signal.
-            total_samples = self.rf_raw_data_3d.shape[1]  # delay + recorded samples
-            self.clarius_info_struct.startDepth1 = (1 - self.rf_yml_obj.rf_size['samples per line'] / total_samples) * self.clarius_info_struct.endDepth1  # [m]
+            self.clarius_info_struct.startDepth1 = 0.0  # [m]
         else:
             self.clarius_info_struct.startDepth1 = self.clarius_info_struct.endDepth1 * self.start_depth_factor
         self.clarius_info_struct.samplingFrequency = self.extract_first_num(self.rf_yml_obj.rf_sampling_rate) * 1e6 # [Hz]
-        self.clarius_info_struct.tilt1 = 0
+        # 180: scanConvert turns the sector upside down (probe at the bottom); 0: probe at the top
+        self.clarius_info_struct.tilt1 = 180 if (self.scan_converted and self._probe_at_bottom()) else 0
         self.clarius_info_struct.samplesPerLine = self.rf_yml_obj.rf_size['samples per line']
         self.clarius_info_struct.numLines = self.rf_yml_obj.rf_size['number of lines']
         self.clarius_info_struct.sampleSize = self.rf_yml_obj.rf_size['sample size']        
@@ -1035,7 +1074,7 @@ class ClariusParser():
             flat = np.concatenate([np.zeros((1, n_frames)), bmode.reshape(n_samples * n_lines, n_frames)])
             scBmodes = np.moveaxis(flat[sc_idx], -1, 0)          # (frames, H, W)
             
-            self.clarius_info_struct.yResRF = self.clarius_info_struct.endDepth1*1000 / self.clarius_info_struct.samplesPerLine
+            self.clarius_info_struct.yResRF = self.sample_spacing_mm()
             # A-line spacing at mid-depth from the probe geometry in rf.yml (field of view / (lines - 1) x
             # (radius + mid imaging depth)), so a lateral window in mm becomes the right number of A-lines.
             try:
@@ -1067,7 +1106,7 @@ class ClariusParser():
             self.clarius_data_struct.rf = np.transpose(rf_atgc, (2, 0, 1))
             
         else:
-            self.clarius_info_struct.yResRF = self.clarius_info_struct.endDepth1*1000 / self.clarius_info_struct.samplesPerLine
+            self.clarius_info_struct.yResRF = self.sample_spacing_mm()
             # A-line spacing from the probe's element pitch in rf.yml.
             try:
                 self.clarius_info_struct.xResRF = self._linear_line_spacing_mm()
@@ -1137,6 +1176,7 @@ class ClariusParser():
             self.rf_compression: str
             self.rf_sampling_rate: float
             self.rf_delay_samples: int
+            self.rf_speed_of_sound: float | None = None
             self.rf_lines: dict
             self.rf_focus: dict
             
@@ -1225,6 +1265,10 @@ class ClariusParser():
                 self.rf_compression = data.get("compression", None)
                 self.rf_sampling_rate = data.get("sampling rate", None)
                 self.rf_delay_samples = data.get("delay samples", None)
+                # speed of sound (m/s), when the yml gives one (Clarius's scan converter reads "vsound" or
+                # "speed of sound"; the files seen so far give none, so 1540 is used)
+                sos = data.get("vsound", data.get("speed of sound", None))
+                self.rf_speed_of_sound = ClariusParser.extract_first_num(str(sos)) if sos is not None else None
                 self.rf_lines = data.get("lines", {})
                 self.rf_focus = data.get("focus", [{}])
                 self.assess_software_version(self.rf_software_version)
@@ -1475,10 +1519,11 @@ def clariusRfParser(imgFilename: str,
                     phantomInfoFilename: str,
                     visualize: bool = False,
                     use_tgc: bool = False,
-                    start_depth_factor: float | None = None) -> tuple:
+                    start_depth_factor: float | None = None,
+                    probe_at_bottom: bool | str | None = "auto") -> tuple:
 
-    main_sample_obj    = ClariusParser(imgFilename, imgTgcFilename, infoFilename, visualize=visualize, use_tgc=use_tgc, start_depth_factor=start_depth_factor)
-    phantom_sample_obj = ClariusParser(phantomFilename, phantomTgcFilename, phantomInfoFilename, visualize=visualize, use_tgc=use_tgc, start_depth_factor=start_depth_factor)
+    main_sample_obj    = ClariusParser(imgFilename, imgTgcFilename, infoFilename, visualize=visualize, use_tgc=use_tgc, start_depth_factor=start_depth_factor, probe_at_bottom=probe_at_bottom)
+    phantom_sample_obj = ClariusParser(phantomFilename, phantomTgcFilename, phantomInfoFilename, visualize=visualize, use_tgc=use_tgc, start_depth_factor=start_depth_factor, probe_at_bottom=probe_at_bottom)
 
     imgData       = main_sample_obj.clarius_data_struct
     imgInfo       = main_sample_obj.clarius_info_struct
@@ -1492,7 +1537,8 @@ def clariusRfParser(imgFilename: str,
 
 ###################################################################################
 
-def clariusRfParserWrapper(img_folder: str, ref_folder: str, visualize: bool = False, use_tgc: bool = False, start_depth_factor: float | None = None) \
+def clariusRfParserWrapper(img_folder: str, ref_folder: str, visualize: bool = False, use_tgc: bool = False, start_depth_factor: float | None = None,
+                           probe_at_bottom: bool | str | None = "auto") \
     -> Tuple[DataOutputStruct, InfoStruct, DataOutputStruct, InfoStruct]:
     """Parse Clarius RF data. Entry-point of entire parser.
 
@@ -1549,7 +1595,8 @@ def clariusRfParserWrapper(img_folder: str, ref_folder: str, visualize: bool = F
         phantomInfoFilename=ref_info,
         visualize=visualize,
         use_tgc=use_tgc,
-        start_depth_factor=start_depth_factor
+        start_depth_factor=start_depth_factor,
+        probe_at_bottom=probe_at_bottom
     ) 
     
 def clarius_sampling_frequency(path: str) -> float:
@@ -1600,6 +1647,24 @@ def clarius_software_version(path: str) -> str:
 CLARIUS_COMPARED_SETTINGS = ("probe", "transmit frequency", "transmit pulse", "imaging depth", "focal depth",
                              "auto gain", "mla", "tgc", "sampling rate", "delay samples", "receive filter")
 
+# probe versions Clarius reports differently for the same probe (same elements / pitch / radius): the pancreas study's
+# C3 captures say "hd", its reference phantom captures "hd3". Each name maps to the one it is compared as.
+CLARIUS_PROBE_VERSION_ALIASES = {"hd3": "hd"}
+
+
+def _probe_key(probe):
+    if not isinstance(probe, dict):
+        return probe
+    version = probe.get("version")
+    return {**probe, "version": CLARIUS_PROBE_VERSION_ALIASES.get(str(version).lower(), version)}
+
+
+def clarius_setting_equal(key: str, a, b) -> bool:
+    """Two values of one compared setting agree (the probe version through CLARIUS_PROBE_VERSION_ALIASES)."""
+    if key == "probe":
+        return _probe_key(a) == _probe_key(b)
+    return a == b
+
 
 def clarius_rf_settings(path: str) -> dict:
     """The rf.yml acquisition settings (CLARIUS_COMPARED_SETTINGS) of a Clarius capture.
@@ -1643,7 +1708,7 @@ def clarius_settings_mismatches(scan_path: str, phantom_paths) -> list:
     for key in CLARIUS_COMPARED_SETTINGS:
         differing = {}
         for name, settings in refs:
-            if settings[key] != sample[key]:
+            if not clarius_setting_equal(key, settings[key], sample[key]):
                 differing.setdefault(_setting_text(settings[key]), []).append(name)
         for value, names in differing.items():
             which = (names[0] if len(names) == 1 else "all reference captures" if len(names) == len(refs)
@@ -1654,7 +1719,8 @@ def clarius_settings_mismatches(scan_path: str, phantom_paths) -> list:
 ###################################################################################
 
 def clariusRfPhantomParser(ref_folder: str, visualize: bool = False, use_tgc: bool = False,
-                           start_depth_factor: float | None = None) -> Tuple[DataOutputStruct, InfoStruct]:
+                           start_depth_factor: float | None = None,
+                           probe_at_bottom: bool | str | None = "auto") -> Tuple[DataOutputStruct, InfoStruct]:
     """Parse one extra Clarius reference-phantom folder (no scan). Returns (refData, refInfo).
 
     Used for the 2nd..Nth reference file when several phantoms are averaged; the first is
@@ -1669,7 +1735,7 @@ def clariusRfPhantomParser(ref_folder: str, visualize: bool = False, use_tgc: bo
     assert len(tgc_files) <= 1, f"At most 1 env.tgc.yml file may be in {ref_folder}, found {len(tgc_files)}"
     tgc = str(tgc_files[0]) if tgc_files else None
     obj = ClariusParser(str(raw_files[0]), tgc, str(info_files[0]), visualize=visualize,
-                        use_tgc=use_tgc, start_depth_factor=start_depth_factor)
+                        use_tgc=use_tgc, start_depth_factor=start_depth_factor, probe_at_bottom=probe_at_bottom)
     return obj.clarius_data_struct, obj.clarius_info_struct
 
 ###################################################################################

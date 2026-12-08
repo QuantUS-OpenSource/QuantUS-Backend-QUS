@@ -36,8 +36,18 @@ def scanConvert(inIm: np.ndarray, width: float, tilt: float, startDepth: float, 
         
     Returns:
         OutImStruct, float, float: Output image, height, and width in centimeters.
+
+    A tilt of 180 degrees (within 1e-6) turns the sector upside down: the image is that of tilt 0 flipped
+    vertically (top to bottom), so the probe is at the bottom and left / right are as at tilt 0 (A-line 0 on the
+    left, patient left where the Clarius display has it: the endocavity view, see the Clarius loader's
+    probe_at_bottom). scArr, xmap and ymap are flipped together, so a scan-converted pixel still maps to its RF
+    sample through xmap / ymap.
     """
-    
+    if abs(abs(tilt) - 180) < 1e-6:
+        out, h_cm, w_cm = scanConvert(inIm, width, 0.0, startDepth, stopDepth, desiredHeight)
+        flip = lambda a: np.ascontiguousarray(np.asarray(a)[::-1])
+        return OutImStruct(flip(out.scArr), flip(out.xmap), flip(out.ymap)), h_cm, w_cm
+
     #Convert to radians
     samples, beams = inIm.shape
     depthIncrement = (stopDepth-startDepth)/(samples - 1)

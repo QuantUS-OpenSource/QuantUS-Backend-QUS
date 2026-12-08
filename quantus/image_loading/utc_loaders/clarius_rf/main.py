@@ -21,8 +21,8 @@ class EntryClass(UltrasoundRfImage):
     extensions = [".raw", ".tar"]  # Clarius RF files can be raw or tar compressed
     folder_patterns = ["*rf.raw", "*.tar"]  # a phantom folder: every capture (one rf.raw per capture folder, or .tar)
     spatial_dims = 2  # Clarius data can be 3D but we extract 2D frames
-    gui_kwargs = ['use_tgc', 'start_depth_factor']; cli_kwargs = ['visualize']
-    default_gui_kwarg_vals = ['True', 'None']  # str because parsed from GUI
+    gui_kwargs = ['use_tgc', 'start_depth_factor', 'probe_at_bottom']; cli_kwargs = ['visualize']
+    default_gui_kwarg_vals = ['True', 'None', 'Auto']  # str because parsed from GUI
     default_cli_kwarg_vals = ['False']  # str because parsed from CLI
 
     def __init__(self, scan_path: str, phantom_path: str, **kwargs):
@@ -37,12 +37,16 @@ class EntryClass(UltrasoundRfImage):
                 visualize (bool): Whether to visualize the data in the terminal after extraction.
                 use_tgc (bool): Whether to use TGC data in processing.
                 start_depth_factor (float): Factor to multiply endDepth by for startDepth. Value of None uses default calculation.
+                probe_at_bottom (bool | str): Show the scan-converted image with the probe at the bottom (flipped
+                    top to bottom, left / right as on the Clarius display), as endocavity images are read. "Auto" (default): on for curved probes of radius
+                    <= 15 mm (the endocavity probe). Display only: the RF data and the analysis are unchanged.
         """
         super().__init__(scan_path, phantom_path)
 
         visualize = kwargs.get('visualize', False)
         use_tgc = kwargs.get('use_tgc', True)
         start_depth_factor = kwargs.get('start_depth_factor', None)
+        probe_at_bottom = kwargs.get('probe_at_bottom', 'auto')
 
         # Validate file extensions
         scan_path = Path(scan_path)
@@ -61,7 +65,8 @@ class EntryClass(UltrasoundRfImage):
             os.path.dirname(phantom_raw_dir),
             visualize=visualize,
             use_tgc=use_tgc,
-            start_depth_factor=start_depth_factor
+            start_depth_factor=start_depth_factor,
+            probe_at_bottom=probe_at_bottom
         )
         
         # Set the required attributes
@@ -79,7 +84,8 @@ class EntryClass(UltrasoundRfImage):
         ref_frames = [np.asarray(refData.rf)]
         for p, raw_dir in zip(self.phantom_paths[1:], phantom_raw_dirs[1:]):
             extra_data, extra_info = clariusRfPhantomParser(os.path.dirname(raw_dir), visualize=visualize,
-                                                            use_tgc=use_tgc, start_depth_factor=start_depth_factor)
+                                                            use_tgc=use_tgc, start_depth_factor=start_depth_factor,
+                                                            probe_at_bottom=probe_at_bottom)
             self._check_phantom_sampling_frequency(p, extra_info.samplingFrequency)
             extra = np.asarray(extra_data.rf)
             if extra.shape[1:] != ref_frames[0].shape[1:]:
