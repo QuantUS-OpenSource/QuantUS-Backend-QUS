@@ -25,7 +25,8 @@ class EntryClass(UltrasoundRfImage):
     (for a 3D sweep each frame is one elevational slice), and the frame to analyse is chosen
     at segmentation time, as in readF2.m / MainScript.m.
     """
-    extensions = [".bmode"]  # matches both .rf.bmode and .rf.3d.bmode
+    # RF exports only: .raw.bmode / .raw.3d.bmode (non-RF B-mode exports) must not match.
+    extensions = [".rf.bmode", ".rf.3d.bmode"]
     folder_patterns = ["*.rf.bmode", "*.rf.3d.bmode"]  # a phantom folder: every RF acquisition in it
     spatial_dims = 2
     gui_kwargs = ['speed_of_sound', 'ref_frame_idx', 'dynamic_range']
@@ -47,6 +48,10 @@ class EntryClass(UltrasoundRfImage):
                 dynamic_range (float): B-mode display dynamic range in dB (default 50).
         """
         super().__init__(scan_path, phantom_path)
+        for p in [scan_path, *self.phantom_paths]:
+            if not str(p).lower().endswith(tuple(self.extensions)):
+                raise ValueError(f"{Path(p).name} is not a Vevo F2 RF export: select a "
+                                 f"{' or '.join(self.extensions)} file (not .raw.bmode / .raw.3d.bmode).")
 
         c = float(kwargs.get('speed_of_sound', 1540))
         ref_frame_idx = int(kwargs.get('ref_frame_idx', 0))
@@ -70,6 +75,7 @@ class EntryClass(UltrasoundRfImage):
         self.rf_data = rf                    # [frames, samples, lines]
         self.phantom_rf_frames = np.concatenate(ref_frames, axis=0)  # [n_ref_frames, samples, lines]
         self.phantom_rf_data = ref_frames[0][ref_frame_idx]          # [samples, lines]
+        self.dynamic_range = dynamic_range
         self.bmode = _rf_to_bmode(rf, dynamic_range)
         self.axial_res = float(axial[1] - axial[0])  # mm/pix
 
@@ -93,12 +99,21 @@ class EntryClass(UltrasoundRfImage):
 
             sc_first, h_cm, w_cm = scanConvert(self.bmode[0], width, tilt,
                                                self.start_depth, self.end_depth, desiredHeight=500)
-            self.sc_bmode = np.array([sc_first.scArr] + [
-                scanConvert(frame, width, tilt, self.start_depth, self.end_depth,
-                            desiredHeight=500)[0].scArr for frame in self.bmode[1:]])
+            self.sc_bmode = self._scan_convert(self.bmode)
             self.xmap = sc_first.xmap
             self.ymap = sc_first.ymap
             self.sc_axial_res = h_cm * 10 / sc_first.scArr.shape[0]
             self.sc_lateral_res = w_cm * 10 / sc_first.scArr.shape[1]
         else:
             self.lateral_res = float(lateral[1] - lateral[0])  # mm/pix
+
+    def _scan_convert(self, bmode: np.ndarray) -> np.ndarray:
+        """Scan-converted frames of a phased-array (sector) B-mode stack."""
+        return np.array([scanConvert(frame, self.width, self.tilt, self.start_depth, self.end_depth,
+                                     desiredHeight=500)[0].scArr for frame in bmode])
+
+    def bmode_from_rf(self, rf: np.ndarray):
+        """(bmode, sc_bmode) of an RF stack shaped like rf_data, as at loading (e.g. after an RF band-pass:
+        image_loading.rf_bandpass). sc_bmode is None for a linear array."""
+        bmode = _rf_to_bmode(np.asarray(rf), self.dynamic_range)
+        return bmode, (self._scan_convert(bmode) if self.f2_params.array_type == 'phased' else None)

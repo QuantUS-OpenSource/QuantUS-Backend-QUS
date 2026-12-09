@@ -83,7 +83,7 @@ def core_pipeline(args) -> int:
     # Get applicable plugins
     try:
         scan_loader = scan_loaders[args.scan_loader]['cls']
-        assert Path(args.scan_path).suffix in scan_loaders[args.scan_loader]['file_exts'], f"File must end with {scan_loaders[args.scan_loader]['file_exts']}"
+        assert str(args.scan_path).endswith(tuple(scan_loaders[args.scan_loader]['file_exts'])), f"File must end with {scan_loaders[args.scan_loader]['file_exts']}"
     except KeyError:
         print(f'Parser "{args.scan_loader}" is not available!')
         print(f"Available parsers: {', '.join(scan_loaders.keys())}")

@@ -97,7 +97,8 @@ def power_spectral_estimation(rf_reference: np.ndarray, rf_sample: np.ndarray, a
                               sample_frame_ids: Optional[Sequence[int]] = None,
                               n_workers: int = 1,
                               sample_roi_ranges: Optional[Sequence] = None,
-                              method: str = "multitaper") -> PowerSpectralEstimate:
+                              method: str = "multitaper",
+                              bandpass: Optional[dict] = None) -> PowerSpectralEstimate:
     """Steps 1-5 above on arrays. rf_reference: (n_frames, samples, lines); rf_sample: one frame
     (samples, lines) or several (n_frames, samples, lines): each sample frame gets its own spectra
     and bands against the mean reference, and the result's bandwidth is the band shared by every
@@ -112,7 +113,8 @@ def power_spectral_estimation(rf_reference: np.ndarray, rf_sample: np.ndarray, a
     ROI top / bottom on the centre line. roi_band_mhz: the ROI's first-pass band (fLow, fHigh).
     correlation_kwargs: correlation_lengths settings (window_length_mm, window_width_mm,
     threshold, ...; preset values via _apply_preset). progress: optional callable(fraction 0-1,
-    message), e.g. for a GUI progress bar."""
+    message), e.g. for a GUI progress bar. bandpass: the RF was band-pass filtered with this
+    RfBandpass.as_dict() (image_loading.rf_bandpass): band edges correct for its response and stay inside it."""
     def report(frac, msg):
         if progress is not None:
             progress(float(frac), msg)
@@ -180,7 +182,8 @@ def power_spectral_estimation(rf_reference: np.ndarray, rf_sample: np.ndarray, a
     if tapers.method != "multitaper":           # NW is the multitaper's; the guard is this method's resolution
         params = dataclasses.replace(params, w_mhz=tapers.resolution_mhz(fs_mhz), note="", warning="")
     freq = mtm_freq_axis(fs_mhz, nfft)
-    opts = bw_options(params.avoid_freq, params.w_mhz, center_freq_mhz)
+    opts = bw_options(params.avoid_freq, params.w_mhz, center_freq_mhz,
+                      None if bandpass is None else {**bandpass, "fs_mhz": fs_mhz})
     win = f"{grid.shape[0]} x {grid.shape[1]} windows"
 
     t0 = time.time()
@@ -470,6 +473,9 @@ def power_spectral_estimation_from_image(image, roi, roi_band_mhz: Optional[Sequ
     ranges = _frame_ranges(roi, frame_rois, frames, full_windows)
     from ..correlation_length.first_pass import probe_center_frequency_mhz
     kwargs.setdefault("center_freq_mhz", probe_center_frequency_mhz(image))
+    bandpass = getattr(image, "rf_bandpass", None)          # RF band-pass filtered (image_loading.rf_bandpass)
+    if bandpass is not None:
+        kwargs.setdefault("bandpass", bandpass.as_dict())
     return power_spectral_estimation(ref, smp, axial, lateral, fs_mhz, roi.lines, roi.depth_range_mm,
                                      roi_band_mhz, correlation_kwargs=ckw, sample_frame_ids=frames,
                                      sample_roi_ranges=ranges, **kwargs)
