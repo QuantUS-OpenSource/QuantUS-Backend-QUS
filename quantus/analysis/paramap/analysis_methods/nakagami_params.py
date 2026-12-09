@@ -8,6 +8,7 @@ from ....data_objs.image import UltrasoundRfImage
 
 @supported_spatial_dims(2)
 @output_vars("nak_w", "nak_u")
+@phantom_window("none")   # does not read the reference RF
 def nakagami_params(scan_rf_window: np.ndarray, phantom_rf_window: np.ndarray, 
             window: Window, config: RfAnalysisConfig, 
             image_data: UltrasoundRfImage, **kwargs) -> None:

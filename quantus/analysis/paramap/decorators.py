@@ -20,8 +20,12 @@ default_kwarg_vals = attr_decorator('default_kwarg_vals')
 #   "matched_all_frames" -- 2D only: the "matched" slice, taken from every reference frame and
 #                    concatenated along the line axis -> (samples, n_ref_frames * window lines).
 #                    For methods that only average the reference power spectrum across lines.
+#   "none"          -- the method does not read the reference (e.g. envelope statistics, or a method that
+#                    only uses spectra its compute_power_spectra dependency already made). It receives
+#                    phantom_rf_window=None, and no reference slice is cut for it, so a reference narrower
+#                    than the ROI cannot fail on its account.
 # "matched" uses the loader's selected reference frame only (phantom_rf_data, e.g. Clarius
-# ref_frame_idx); the other two average over all of
+# ref_frame_idx); "central_lines" / "matched_all_frames" average over all of
 # image_data.get_phantom_frames() (several reference files / frames).
-PHANTOM_WINDOW_POLICIES = ("matched", "central_lines", "matched_all_frames")
+PHANTOM_WINDOW_POLICIES = ("matched", "central_lines", "matched_all_frames", "none")
 phantom_window = attr_decorator('phantom_window')
