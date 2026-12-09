@@ -574,6 +574,8 @@ def positions_from_image(image_data, n_samples: int, n_lines: int):
     if width and start_depth is not None:
         r = start_depth * 1000 + np.arange(n_samples) * ax_res          # mm from the apex
         tilt = getattr(image_data, "tilt", 0) or 0
+        if abs(abs(tilt) - 180) < 1e-6:     # probe at the bottom of the display only (scanConvert): same tissue
+            tilt = 0
         theta = np.deg2rad(tilt + width * (np.arange(n_lines) / (n_lines - 1) - 0.5))
         axial = r[:, None] * np.cos(theta)[None, :] - start_depth * 1000
         lateral = r[:, None] * np.sin(theta)[None, :]
