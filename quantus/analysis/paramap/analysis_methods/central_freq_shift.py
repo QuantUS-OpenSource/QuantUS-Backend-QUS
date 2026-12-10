@@ -41,6 +41,7 @@ def _gaussian_centre(f: np.ndarray, p: np.ndarray) -> float:
 @dependencies("compute_power_spectra")
 @required_kwargs("CF_method")
 @default_kwarg_vals("gaussian")
+@phantom_window("none")   # does not read the reference RF
 def central_freq_shift(scan_rf_window: np.ndarray, phantom_rf_window: np.ndarray,
                     window: Window, config: RfAnalysisConfig,
                     image_data: UltrasoundRfImage, **kwargs) -> None:

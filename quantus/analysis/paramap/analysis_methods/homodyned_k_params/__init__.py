@@ -90,6 +90,7 @@ def _level_curve_dist(candidates_0idx: np.ndarray, curve_pts: List[np.ndarray]) 
 
 @supported_spatial_dims(2)
 @output_vars("hk_k", "hk_mu", "hk_err")
+@phantom_window("none")   # does not read the reference RF
 def homodyned_k_params(scan_rf_window: np.ndarray, phantom_rf_window: np.ndarray,
                         window: Window, config: RfAnalysisConfig,
                         image_data: UltrasoundRfImage, **kwargs) -> None:

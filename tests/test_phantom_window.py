@@ -133,3 +133,19 @@ def test_undeclared_policy_defaults_to_matched():
         pass
 
     assert get_phantom_window_policy(plain) == "matched"
+
+
+@pytest.mark.parametrize("envelope_func", ["nakagami_params", "homodyned_k_params"])
+def test_reference_free_methods_with_a_reference_narrower_than_the_roi(envelope_func):
+    """Regression: envelope statistics don't read the reference, but with the default "matched" policy the
+    framework still cut a reference slice for them -- so with a reference narrower than the ROI, selecting
+    Nakagami / Homodyned K next to attenuation crashed on the whole-ROI window."""
+    _, functions = get_analysis_types()
+    assert get_phantom_window_policy(functions["paramap"][envelope_func]) == "none"
+    image, seg, config = _make_inputs(n_lat_phantom=32)          # ROI is 44 A-lines wide
+    analysis = ParamapAnalysis(image, config, seg, ["attenuation_coef", envelope_func],
+                               ref_atten=0.7, ref_atten_exp=1., ref_atten_offset=0.,
+                               n_secs=5, sec_overlap=0.5, n_fft=256)
+    analysis.compute_paramaps()
+    analysis.compute_single_window()
+    assert all(np.isfinite(w.results.att_coef) for w in analysis.windows)

@@ -1,4 +1,10 @@
 import copy
+import dataclasses
+import logging
+import pickle
+from concurrent.futures.process import BrokenProcessPool
+
+import numpy as np
 
 from .data_objs import UltrasoundRfImage, BmodeSeg, RfAnalysisConfig, \
         ParamapAnalysisBase, ParamapDrawingBase, BaseDataExport
@@ -178,6 +184,101 @@ def analysis_step(analysis_type: str, image_data: UltrasoundRfImage, config: RfA
     analysis_obj.compute_single_window()
     
     return analysis_obj
+
+def analysis_frames(image_data: UltrasoundRfImage, seg_data: BmodeSeg) -> list:
+    """Frames a multi-frame analysis covers: every frame of a cine ROI that has its own mask (seg.frame_masks),
+    else only seg.frame (still images, single-frame ROIs and 3D data)."""
+    if image_data.spatial_dims >= np.asarray(image_data.rf_data).ndim:
+        return [getattr(seg_data, "frame", 0)]
+    masks = getattr(seg_data, "frame_masks", None) or {}
+    frames = sorted(int(f) for f in masks)
+    return frames if frames else [seg_data.frame]
+
+
+def _frame_inputs(image_data: UltrasoundRfImage, config: RfAnalysisConfig, seg_data: BmodeSeg, frame: int):
+    """(image, config, seg) for one frame: the image cut to that frame (so analysis_step deep-copies one frame,
+    not the whole clip), the seg with that frame's mask, and a config whose precomputed spectra are used only
+    if they hold that frame (otherwise they would silently give the mean spectrum of their frames)."""
+    image = copy.copy(image_data)
+    image.rf_data = np.asarray(image_data.rf_data)[frame]
+    image.bmode = np.asarray(image_data.bmode)[frame]
+    if getattr(image_data, "sc_bmode", None) is not None:
+        image.sc_bmode = np.asarray(image_data.sc_bmode)[frame]
+    seg = copy.copy(seg_data)
+    seg.frame = frame
+    mask = (getattr(seg_data, "frame_masks", None) or {}).get(frame)
+    if mask is not None:
+        seg.seg_mask = np.asarray(mask)
+    cfg = copy.copy(config)
+    pre = getattr(config, "precomputed_spectra", None)
+    if pre is not None:
+        cfg.precomputed_spectra = (dataclasses.replace(pre, analysis_frame=None, active=True)
+                                   if pre.frame_index(frame) is not None else None)
+    return image, cfg, seg
+
+
+def _analyse_frame(job):
+    """Worker: one frame's analysis. Plugin function references are dropped before the result is sent back
+    (they need not pickle; restored by name in the parent)."""
+    analysis_type, image, cfg, seg, funcs, kwargs = job
+    obj = analysis_step(analysis_type, image, cfg, seg, list(funcs), **kwargs)
+    obj.functions, obj.ordered_funcs = None, None
+    return obj
+
+
+def _restore_functions(obj) -> None:
+    _, functions = get_analysis_types()
+    obj.functions = functions
+    obj.ordered_funcs = [functions["paramap"][name] for name in obj.ordered_func_names]
+
+
+def analysis_step_frames(analysis_type: str, image_data: UltrasoundRfImage, config: RfAnalysisConfig,
+                         seg_data: BmodeSeg, analysis_funcs: list, frames: list = None, n_workers: int = 1,
+                         on_frame_done=None, **analysis_kwargs) -> dict:
+    """analysis_step on each frame of a cine clip, with that frame's ROI mask.
+
+    Args:
+        frames: frames to analyse (default: analysis_frames(), i.e. the frames of a cine ROI).
+        n_workers: worker processes; frames are independent, so they run in parallel. Falls back to one
+            process if the results cannot be passed back (e.g. a plugin keeps something unpicklable).
+        on_frame_done: called as on_frame_done(frame, n_done, n_total) after each frame (in this process).
+    Returns:
+        {frame: analysis object}, in frame order.
+    """
+    frames = list(frames) if frames is not None else analysis_frames(image_data, seg_data)
+    if image_data.spatial_dims >= np.asarray(image_data.rf_data).ndim:          # one image: nothing to split
+        out = {frames[0]: analysis_step(analysis_type, image_data, config, seg_data, list(analysis_funcs),
+                                        **analysis_kwargs)}
+        if on_frame_done:
+            on_frame_done(frames[0], 1, 1)
+        return out
+    analysis_kwargs = expand_reference_phantom_kwargs(analysis_kwargs)
+    jobs = {f: (analysis_type, *_frame_inputs(image_data, config, seg_data, f), list(analysis_funcs),
+                dict(analysis_kwargs)) for f in frames}
+    results = {}
+
+    def done(f, obj):
+        results[f] = obj
+        if on_frame_done:
+            on_frame_done(f, len(results), len(frames))
+
+    if n_workers > 1 and len(frames) > 1:
+        from concurrent.futures import ProcessPoolExecutor, as_completed
+        try:
+            with ProcessPoolExecutor(max_workers=min(n_workers, len(frames))) as pool:
+                futures = {pool.submit(_analyse_frame, job): f for f, job in jobs.items()}
+                for fut in as_completed(futures):
+                    obj = fut.result()
+                    _restore_functions(obj)
+                    done(futures[fut], obj)
+        except (pickle.PicklingError, AttributeError, TypeError, BrokenProcessPool) as e:
+            logging.warning(f"Parallel frame analysis unavailable ({e}); analysing the frames one at a time.")
+    for f, job in jobs.items():
+        if f not in results:
+            obj = analysis_step(*job[:5], **job[5])
+            done(f, obj)
+    return {f: results[f] for f in frames}
+
 
 def visualization_step(visualization_type: str, analysis_obj: ParamapAnalysisBase,
                        visualization_funcs: list, **visualization_kwargs) -> ParamapDrawingBase:

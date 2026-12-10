@@ -348,6 +348,8 @@ class ParamapAnalysis(ParamapAnalysisBase):
         reference spectrum averaged over lines is averaged over all reference frames too.
         With one reference frame all three behave as before.
         """
+        if policy == "none":                      # the method does not read the reference
+            return None
         phantom = self.image_data.phantom_rf_data
         if self.image_data.bmode.ndim == 3:
             # 3D phantom references are always spatially matched to the scan window.

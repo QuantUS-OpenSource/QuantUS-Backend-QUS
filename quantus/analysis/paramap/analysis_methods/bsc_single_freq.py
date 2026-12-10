@@ -10,6 +10,7 @@ from ....data_objs.image import UltrasoundRfImage
 @required_kwargs("ref_bsc", "ref_atten", "sample_atten")
 @default_kwarg_vals(0.0006, 0.7, 0.7)
 @dependencies("compute_power_spectra")
+@phantom_window("none")   # does not read the reference RF
 def bsc_single_freq(scan_rf_window: np.ndarray, phantom_rf_window: np.ndarray,
             window: Window, config: RfAnalysisConfig,
             image_data: UltrasoundRfImage, **kwargs) -> None:
