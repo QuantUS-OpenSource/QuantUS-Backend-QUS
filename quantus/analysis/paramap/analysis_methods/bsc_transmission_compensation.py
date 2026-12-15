@@ -96,6 +96,9 @@ def bsc_transmission_compensation(scan_rf_window: np.ndarray, phantom_rf_window:
     else:  # opt == 2
         xy = np.loadtxt(cirs_path)
         T = np.interp(f, xy[:, 0], xy[:, 1])
+    # T: two-way AMPLITUDE transmission of the membrane (entrance x exit; Wear et al. 2005 Eq. 3, which the
+    # cirs_mode 1 expression is for a lossless film; a cirs_mode 2 table must be the same quantity). Power spectra:
+    # divide by T^2, the two-way intensity transmission.
     T_sq = (T ** 2)[:, np.newaxis]  # shape (num_freq, 1)
     
     final_ps = att_comp_ps

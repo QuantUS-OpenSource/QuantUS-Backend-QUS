@@ -84,19 +84,20 @@ def scanConvert(inIm: np.ndarray, width: float, tilt: float, startDepth: float, 
     anglemat = np.arctan2(ymat, -1*xmat)
     rmat = np.sqrt((xmat**2) + (ymat**2))
 
-    # Convert phys. angle and range into beam and sample
-    anglemat = np.ceil((anglemat - startAngle)/angleIncrement)
-    rmat = np.ceil((rmat - startDepth)/depthIncrement)
+    # Convert phys. angle and range into fractional beam and sample, and take the nearest of each. (Earlier
+    # versions took ceil(x) - 1, i.e. rounded down: the image sat half a beam towards beam 0 and half a sample
+    # shallow, ~0.45 mm sideways on average for a C3, compared with Clarius's own scan converter.)
+    beam_f = (anglemat - startAngle)/angleIncrement
+    samp_f = (rmat - startDepth)/depthIncrement
 
-    # Find pixels outside active sector
-    backgr = np.argwhere((rmat<1))
-    backgr = np.concatenate((backgr, np.argwhere(rmat>=samples)), axis=0)
-    backgr = np.concatenate((backgr, np.argwhere(anglemat<1)), axis=0)
-    backgr = np.concatenate((backgr, np.argwhere(anglemat>beams)), axis=0)
-    scMap = (anglemat-1)*samples + rmat
+    # Pixels outside the active sector: beyond the first / last beam or sample
+    tol = 1e-9
+    outside = (samp_f < -tol) | (samp_f > samples - 1 + tol) | (beam_f < -tol) | (beam_f > beams - 1 + tol)
+    beam_i = np.clip(np.rint(np.nan_to_num(beam_f)), 0, beams - 1).astype(np.int64)
+    samp_i = np.clip(np.rint(np.nan_to_num(samp_f)), 0, samples - 1).astype(np.int64)
+    scMap = beam_i*samples + samp_i
+    scMap[outside] = beams*samples  # the background entry appended below
 
-    for i in range(backgr.shape[0]):
-        scMap[backgr[i,0],backgr[i,1]] = background
     inIm_indx = np.tile(np.arange(0, outIm.shape[1]), (int(outIm.shape[0]), 1)) # <-- maps (y,x) in Iin to indt in Iin
     inIm_indy = np.transpose(np.tile(np.arange(0, outIm.shape[0]), (int(outIm.shape[1]), 1))) # <-- maps (y,x) in Iout to indr in Iin
         
@@ -104,7 +105,6 @@ def scanConvert(inIm: np.ndarray, width: float, tilt: float, startDepth: float, 
     inIm_indy = np.append(np.transpose(inIm_indy), background)
     inIm_indx = np.append(np.transpose(inIm_indx), background)
 
-    scMap = np.array(scMap).astype(np.uint64) - 1
     outIm = outIm[scMap]
     inIm_indy = inIm_indy[scMap]
     inIm_indx = inIm_indx[scMap]

@@ -617,6 +617,15 @@ class ClariusParser():
         # Process raw files
         self.read_rf_raw()
 
+        # Lines must be unsteered and evenly spread over the array (checked before any geometry is used)
+        self._line_rx_span()
+
+        # V1 probes number their elements right to left (Clarius's scanconvert.py --flip): reverse the lines so
+        # line 0 is on the left, as on the Clarius display, for the image and the analysis alike
+        if self._is_v1_probe():
+            self.rf_raw_data_3d = np.ascontiguousarray(self.rf_raw_data_3d[::-1])
+            logging.info("V1 probe: lines reversed (elements count right to left)")
+
         # Create full depth array
         self.full_depth_mm, self.signal_length, self.delay_samples = self.create_full_imaging_depth_array()
         
@@ -878,11 +887,13 @@ class ClariusParser():
         trimmed_signal_length = self.rf_raw_data_3d.shape[1]
         delay_samples = int(self.rf_yml_obj.rf_delay_samples or 0)
 
-        # Sample k of the full signal (delay samples included) is at k * c / (2 fs), as Clarius's own scan
-        # converter places it (see sample_spacing_mm). The yml "imaging depth" is the displayed depth, not the
-        # depth of the last sample: spreading it over the samples made the depth scale 0.1-1.3 % short.
+        # Sample k of the full signal (delay samples included) is k * c / (2 fs) from the elements, as Clarius's
+        # own scan converter places it (see sample_spacing_mm). The yml "imaging depth" is the displayed depth, not
+        # the depth of the last sample: spreading it over the samples made the depth scale 0.1-1.3 % short.
+        # Depth is measured from the lens face, as on the App's depth scale (and its TGC depths): the probe's
+        # lens thickness, when rf.yml gives one (13.1 and later), comes off, so samples in the lens are < 0.
         full_signal_length = trimmed_signal_length + delay_samples
-        depth_array_mm = np.arange(full_signal_length) * self.sample_spacing_mm()
+        depth_array_mm = np.arange(full_signal_length) * self.sample_spacing_mm() - self._lens_thickness_mm()
 
         return depth_array_mm, trimmed_signal_length, delay_samples
 
@@ -934,15 +945,67 @@ class ClariusParser():
 
     ###################################################################################
 
-    def _probe_radius_mm(self) -> float:
-        """Probe radius in mm from rf.yml. Returns 0.0 if missing, empty, zero or unparseable."""
-        radius = (self.rf_yml_obj.rf_probe or {}).get("radius")
-        if isinstance(radius, str):
-            radius = self.extract_first_num(radius)
+    def _probe_num(self, key: str) -> float:
+        """A number from rf.yml's probe block (e.g. "radius", "pitch"). 0.0 if missing, empty or unparseable."""
+        value = (self.rf_yml_obj.rf_probe or {}).get(key)
+        if isinstance(value, str):
+            value = self.extract_first_num(value)
         try:
-            return float(radius) if radius is not None else 0.0
+            return float(value) if value is not None else 0.0
         except (TypeError, ValueError):
             return 0.0
+
+    def _probe_radius_mm(self) -> float:
+        """Probe radius in mm from rf.yml. Returns 0.0 if missing, empty, zero or unparseable."""
+        return self._probe_num("radius")
+
+    def _lens_thickness_mm(self) -> float:
+        """Lens thickness in mm from rf.yml's probe block (13.1 and later list it for some probes); 0.0 if absent.
+        Sample timing includes the trip through the lens, so depth from the lens face is depth from the
+        elements minus this (Clarius's scanconvert.py)."""
+        return self._probe_num("lens thickness")
+
+    def _is_v1_probe(self) -> bool:
+        """V1 scanners number their elements right to left (Clarius's scanconvert.py flips them)."""
+        version = (self.rf_yml_obj.rf_probe or {}).get("version")
+        return version is not None and re.fullmatch(r"v?1", str(version).strip().lower()) is not None
+
+    def _line_rx_span(self) -> float | None:
+        """Elements spanned by the A-lines (last rx element - first), from rf.yml's `lines` list; None if the yml
+        lists no lines (older files: the lines are taken to span the whole array).
+
+        Clarius's scan converter starts each line at its receive element and runs it at its steering angle. QuantUS's
+        scan conversion and line spacing assume unsteered lines evenly spread over the array and centred on it, so
+        anything else (steered lines, uneven or off-centre element subsets) stops here with a message rather
+        than giving a wrong geometry."""
+        lines = self.rf_yml_obj.rf_lines
+        if not isinstance(lines, list) or not lines:
+            return None
+        rx, angles = [], []
+        for entry in lines:
+            if not isinstance(entry, dict) or entry.get("rx element") is None:
+                return None
+            rx.append(float(self.extract_first_num(str(entry["rx element"]))))
+            angle = re.search(r"[-+]?\d+(?:\.\d+)?", str(entry.get("angle", 0)))
+            angles.append(float(angle.group()) if angle else 0.0)
+        rx, angles = np.array(rx), np.array(angles)
+        n_lines = int(self.rf_yml_obj.rf_size['number of lines'])
+        if len(rx) != n_lines:
+            raise ValueError(f"rf.yml lists {len(rx)} lines but its size says {n_lines}")
+        if np.any(np.abs(angles) > 1e-6):
+            raise ValueError("This Clarius capture has steered lines (non-zero line angles in rf.yml), "
+                             "which QuantUS's scan conversion does not support yet")
+        if len(rx) < 2:
+            raise ValueError("rf.yml lists fewer than two lines")
+        step = np.diff(rx)
+        if np.any(np.abs(step - step[0]) > 1e-6) or step[0] == 0:
+            raise ValueError("This Clarius capture's lines are not evenly spaced over the array (rx elements in "
+                             "rf.yml), which QuantUS's scan conversion does not support yet")
+        n_elements = self._probe_num("elements")
+        if n_elements and abs((rx[0] + rx[-1]) / 2 - (n_elements - 1) / 2) > 1e-6:
+            raise ValueError(f"This Clarius capture's lines (rx elements {rx[0]:g}-{rx[-1]:g} of {n_elements:g}) are "
+                             "not centred on the array, which QuantUS's scan conversion does not support yet")
+        return float(abs(rx[-1] - rx[0]))
 
     def is_curvilinear(self) -> bool:
         """A probe is curvilinear only if rf.yml gives it a positive radius."""
@@ -952,22 +1015,15 @@ class ClariusParser():
         """Distance (mm, along the probe face) between the first and last element centres.
 
         rf.yml gives `elements` and `pitch` (um), e.g. C3 HD3 192 x 300 um, L15 192 x 260 um.
-        Lines are unsteered and span the whole array, so this is also the span of the A-lines.
+        This is the span of the A-lines: from their first to last rx element when rf.yml lists the lines
+        (unsteered, evenly spaced and centred, see _line_rx_span), else the whole array.
         """
-        probe = self.rf_yml_obj.rf_probe or {}
-        def num(key):
-            v = probe.get(key)
-            if isinstance(v, str):
-                v = self.extract_first_num(v)
-            try:
-                return float(v) if v is not None else 0.0
-            except (TypeError, ValueError):
-                return 0.0
-        n_elements = num("elements") or float(self.rf_yml_obj.rf_size['number of lines'])
-        pitch_mm = num("pitch") / 1000  # rf.yml pitch is in um
+        n_elements = self._probe_num("elements") or float(self.rf_yml_obj.rf_size['number of lines'])
+        pitch_mm = self._probe_num("pitch") / 1000  # rf.yml pitch is in um
         if n_elements < 2 or pitch_mm <= 0:
-            raise ValueError(f"Cannot compute the array span from rf.yml probe block: {probe}")
-        return (n_elements - 1) * pitch_mm
+            raise ValueError(f"Cannot compute the array span from rf.yml probe block: {self.rf_yml_obj.rf_probe}")
+        rx_span = self._line_rx_span()
+        return (rx_span if rx_span is not None else n_elements - 1) * pitch_mm
 
     def _probe_field_of_view_deg(self) -> float:
         """Sector angle (deg) spanned by the A-lines of a curvilinear probe: element arc / radius.
@@ -995,7 +1051,9 @@ class ClariusParser():
         if n_lines < 2:
             raise ValueError("Cannot compute line spacing for fewer than 2 lines")
         dtheta = np.deg2rad(self._probe_field_of_view_deg()) / (n_lines - 1)
-        mid_radius_mm = self._probe_radius_mm() + (start_depth_m + end_depth_m) / 2 * 1000
+        # depths are from the lens face, so the apex is radius + lens thickness above them
+        mid_radius_mm = (self._probe_radius_mm() + self._lens_thickness_mm()
+                         + (start_depth_m + end_depth_m) / 2 * 1000)
         return float(dtheta * mid_radius_mm)
 
     ###################################################################################
@@ -1015,7 +1073,8 @@ class ClariusParser():
         # placed the prepended rows below depth 0.
         self.clarius_info_struct.endDepth1 = float(self.full_depth_mm[-1]) / 1000  # [m]
         if self.start_depth_factor is None:
-            self.clarius_info_struct.startDepth1 = 0.0  # [m]
+            # depth of row 0: 0, or minus the lens thickness when rf.yml gives one (depths from the lens face)
+            self.clarius_info_struct.startDepth1 = float(self.full_depth_mm[0]) / 1000  # [m]
         else:
             self.clarius_info_struct.startDepth1 = self.clarius_info_struct.endDepth1 * self.start_depth_factor
         self.clarius_info_struct.samplingFrequency = self.extract_first_num(self.rf_yml_obj.rf_sampling_rate) * 1e6 # [Hz]
@@ -1031,6 +1090,13 @@ class ClariusParser():
         self.clarius_info_struct.upBandFreq = int(self.clarius_info_struct.centerFrequency * 1.5)
         self.clarius_info_struct.clipFact = 0.95
         self.clarius_info_struct.dynRange = 50
+        # acquisition geometry from rf.yml, for ROIs drawn by other tools on their own grids (e.g. pyqus .mat ROIs)
+        self.clarius_info_struct.acquisition = dict(
+            radius_mm=self._probe_radius_mm(), elements=self._probe_num("elements"), pitch_um=self._probe_num("pitch"),
+            imaging_depth_mm=float(self.extract_first_num(str(self.rf_yml_obj.rf_imaging_depth)) or 0),
+            delay_samples=int(self.delay_samples), samples_per_line=int(self.signal_length),
+            lines=int(self.rf_raw_data_3d.shape[0]), sample_spacing_mm=self.sample_spacing_mm(),
+            lens_mm=self._lens_thickness_mm(), lines_reversed=self._is_v1_probe())
                 
     ###################################################################################
     
@@ -1052,7 +1118,9 @@ class ClariusParser():
         
         if self.scan_converted:
             # Define the apex to face distance based on the probe radius    
-            apex_to_face = self._probe_radius_mm() / 1000 # [m]
+            # (plus the lens thickness, as depths are from the lens face: row k is then radius + k * c / (2 fs)
+            # from the apex, as in Clarius's scanconvert.py)
+            apex_to_face = (self._probe_radius_mm() + self._lens_thickness_mm()) / 1000 # [m]
             sc_start_depth = self.clarius_info_struct.startDepth1 + apex_to_face
             sc_stop_depth = self.clarius_info_struct.endDepth1 + apex_to_face
 
@@ -1648,8 +1716,9 @@ CLARIUS_COMPARED_SETTINGS = ("probe", "transmit frequency", "transmit pulse", "i
                              "auto gain", "mla", "tgc", "sampling rate", "delay samples", "receive filter")
 
 # probe versions Clarius reports differently for the same probe (same elements / pitch / radius): the pancreas study's
-# C3 captures say "hd", its reference phantom captures "hd3". Each name maps to the one it is compared as.
-CLARIUS_PROBE_VERSION_ALIASES = {"hd3": "hd"}
+# C3 captures say "hd", its reference phantom captures "hd3"; the in vivo liver C3 captures say "hd3", the
+# L1 phantom reference captures "v3". Each name maps to the one it is compared as.
+CLARIUS_PROBE_VERSION_ALIASES = {"hd3": "hd", "v3": "hd"}
 
 
 def _probe_key(probe):

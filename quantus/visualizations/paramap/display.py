@@ -64,10 +64,11 @@ PARAM_DISPLAY = {
     "bsc": ParamDisplay("Backscatter Coefficient", "1/cm-sr"),
     "bsc_single_freq": ParamDisplay("Backscatter Coefficient (Single Frequency)", "1/cm-sr"),
     # envelope statistics
-    # m about 1.3-2.5 with the current estimator (per-sample m across a window's few lines, biased high; to be
-    # reviewed with the envelope statistics)
-    "nak_u": ParamDisplay("Nakagami Shape (m)", "", (0.0, 3.0)),
-    "nak_w": ParamDisplay("Nakagami Scale (omega)", ""),
+    # moments: m about 1.3-2.5 (per depth row across a window's few lines, biased high)
+    "nak_u": ParamDisplay("Nakagami Shape (m) (moments)", "", (0.0, 3.0)),
+    "nak_w": ParamDisplay("Nakagami Scale (omega) (moments)", ""),
+    "nak_m_mle": ParamDisplay("Nakagami Shape (m) (MLE)", "", (0.0, 3.0)),
+    "nak_omega_mle": ParamDisplay("Nakagami Scale (omega) (MLE)", ""),
     "hk_k": ParamDisplay("Homodyned-K k", ""),
     "hk_mu": ParamDisplay("Homodyned-K mu", ""),
     "hk_err": ParamDisplay("Homodyned-K Fit Error", ""),
@@ -103,8 +104,10 @@ SHORT = {
     "ac_intercept": ("Attenuation: Within Window", "Intercept"),
     "bsc": ("Backscatter", "BSC"),
     "bsc_single_freq": ("Backscatter", "BSC, One Frequency"),
-    "nak_u": ("Nakagami", "Shape m"),
-    "nak_w": ("Nakagami", "Scale omega"),
+    "nak_u": ("Nakagami (moments)", "Shape m"),
+    "nak_w": ("Nakagami (moments)", "Scale omega"),
+    "nak_m_mle": ("Nakagami (MLE)", "Shape m"),
+    "nak_omega_mle": ("Nakagami (MLE)", "Scale omega"),
     "hk_k": ("Homodyned K", "k"),
     "hk_mu": ("Homodyned K", "mu"),
     "hk_err": ("Homodyned K", "Fit Error"),

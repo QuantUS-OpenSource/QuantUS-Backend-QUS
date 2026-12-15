@@ -135,7 +135,7 @@ def test_undeclared_policy_defaults_to_matched():
     assert get_phantom_window_policy(plain) == "matched"
 
 
-@pytest.mark.parametrize("envelope_func", ["nakagami_params", "homodyned_k_params"])
+@pytest.mark.parametrize("envelope_func", ["nakagami_params", "nakagami_mle", "homodyned_k_params"])
 def test_reference_free_methods_with_a_reference_narrower_than_the_roi(envelope_func):
     """Regression: envelope statistics don't read the reference, but with the default "matched" policy the
     framework still cut a reference slice for them -- so with a reference narrower than the ROI, selecting

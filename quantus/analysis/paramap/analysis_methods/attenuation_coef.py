@@ -102,13 +102,27 @@ def attenuation_coef(scan_rf_window: np.ndarray, phantom_rf_window: np.ndarray,
         
     half_sec_len = (sec_end_indices[0] - sec_start_indices[0])*image_data.axial_res/2
     depths = (sec_start_depths + half_sec_len)/10
-    spectral_ratios = np.log(ps_sample/ps_ref)
-    spectral_ratios = np.nan_to_num(spectral_ratios, 1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        spectral_ratios = np.log(ps_sample/ps_ref)
 
     # slope of the spectral ratio vs depth at every frequency in one least-squares fit (columns = frequencies;
-    # same result as fitting each frequency on its own)
+    # same result as fitting each frequency on its own). A section with no power (0/0 or x/0: NaN / ±inf) is left
+    # out of that frequency's fit; it used to be set to 0 / ±1.8e308 (np.nan_to_num(x, 1) passes 1 as copy=, not as
+    # the fill value), which bent or wrecked the slope. A frequency with < 2 finite sections gets NaN.
     nepers_to_db = 8.686
-    att_temp = nepers_to_db * np.polyfit(depths, spectral_ratios, 1)[0] / -4
+    finite = np.isfinite(spectral_ratios)
+    if finite.all():
+        slopes = np.polyfit(depths, spectral_ratios, 1)[0]
+    else:
+        slopes = np.full(spectral_ratios.shape[1], np.nan)
+        whole = finite.all(axis=0)
+        if whole.any():
+            slopes[whole] = np.polyfit(depths, spectral_ratios[:, whole], 1)[0]
+        for j in np.flatnonzero(~whole):
+            ok = finite[:, j]
+            if ok.sum() >= 2:
+                slopes[j] = np.polyfit(np.asarray(depths)[ok], spectral_ratios[ok, j], 1)[0]
+    att_temp = nepers_to_db * slopes / -4
         
     att_ref = ref_atten*np.pow(f/1e6, ref_atten_exp) + ref_atten_offset
     att = att_temp + att_ref
@@ -121,10 +135,12 @@ def attenuation_coef(scan_rf_window: np.ndarray, phantom_rf_window: np.ndarray,
     # ParamapVisualizations.export_visualizations, which skips array-valued results).
 
     # Division-based AC: mean of att/f. Skip 0 Hz in case the analysis band starts there.
-    window.results.att_coef = np.mean(att[subf > 0] / subf[subf > 0]) # dB/cm/MHz
+    pos = (subf > 0) & np.isfinite(att)   # frequencies without a slope (no power) are left out
+    window.results.att_coef = np.mean(att[pos] / subf[pos]) if pos.any() else np.nan  # dB/cm/MHz
 
     # The slope of attenuation vs. frequency is the standard clinical "attenuation
     # coefficient slope" (ACS) biomarker, so it doubles as a meaningful single-valued map.
-    ac_slope, ac_intercept = np.polyfit(subf, att, 1)
+    fin = np.isfinite(att)
+    ac_slope, ac_intercept = np.polyfit(subf[fin], att[fin], 1) if fin.sum() >= 2 else (np.nan, np.nan)
     window.results.ac_slope = ac_slope          # dB/cm/MHz
     window.results.ac_intercept = ac_intercept  # dB/cm

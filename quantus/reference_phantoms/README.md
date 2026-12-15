@@ -8,7 +8,7 @@ reference_phantoms/<phantom_name>/
 ├── phantom.yaml        # required manifest
 ├── bsc.txt             # frequency [MHz], BSC [1/cm-sr]
 ├── attenuation.txt     # frequency [MHz], attenuation [dB/cm]    (optional if a power law is given)
-└── transmission.txt    # frequency [MHz], amplitude transmission coefficient of the membrane
+└── transmission.txt    # frequency [MHz], two-way amplitude transmission coefficient of the membrane (entrance x exit, Wear et al. 2005 Eq. 3)
 ```
 
 `phantom.yaml`:

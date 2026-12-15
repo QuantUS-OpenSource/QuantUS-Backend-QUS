@@ -38,10 +38,13 @@ def ac_scan_stats(windows: List[Window], aggregate_results: BlankResults, config
 
     subf = windows[0].results.att_subf
     att_all = np.array([w.results.att_coefs for w in windows]).T
-    att_ave = np.mean(att_all, axis=1)
+    with np.errstate(invalid="ignore"):
+        att_ave = np.nanmean(att_all, axis=1)   # a window's frequency without a slope (no power) is NaN
 
     # Skip 0 Hz in case the analysis band starts there, matching attenuation_coef's att_coef
-    aggregate_results.computed_sample_AC = np.mean(att_ave[subf > 0] / subf[subf > 0])
+    pos = (subf > 0) & np.isfinite(att_ave)
+    aggregate_results.computed_sample_AC = np.mean(att_ave[pos] / subf[pos])
 
-    popt, _ = curve_fit(power1_model, subf, att_ave)
+    fin = np.isfinite(att_ave)
+    popt, _ = curve_fit(power1_model, subf[fin], att_ave[fin])
     aggregate_results.AC_power1_a, aggregate_results.AC_power1_b = popt

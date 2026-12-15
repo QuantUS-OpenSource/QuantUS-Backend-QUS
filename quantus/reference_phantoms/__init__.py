@@ -7,7 +7,7 @@ points to:
         phantom.yaml       # required
         bsc.txt            # optional, two columns: frequency [MHz], BSC [1/cm-sr]
         attenuation.txt    # optional, two columns: frequency [MHz], attenuation [dB/cm]
-        transmission.txt   # optional, two columns: frequency [MHz], membrane amplitude transmission coefficient
+        transmission.txt   # optional, two columns: frequency [MHz], membrane two-way amplitude transmission coefficient
 
 Phantoms are discovered from this folder and, additively, from
 `$QUANTUS_PLUGIN_DIR/reference_phantoms/` (default `.quantus/plugins/reference_phantoms/`),
@@ -75,7 +75,8 @@ class ReferencePhantom:
         return self._interp(freqs_hz, self._table(self.atten_path, "attenuation"))
 
     def transmission(self, freqs_hz) -> np.ndarray:
-        """Membrane amplitude transmission coefficient at the given frequencies [Hz]."""
+        """Membrane two-way amplitude transmission coefficient (entrance x exit, Wear et al. 2005 Eq. 3) at the
+        given frequencies [Hz]; its square is the two-way intensity factor applied to the reference power spectrum."""
         return self._interp(freqs_hz, self._table(self.transmission_path, "transmission"))
 
     def to_analysis_kwargs(self) -> Dict:

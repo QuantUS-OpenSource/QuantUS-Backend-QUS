@@ -102,6 +102,9 @@ class EntryClass(UltrasoundRfImage):
             self.reference_mismatches = []
         self.bmode = imgData.bMode
         
+        # rf.yml acquisition geometry (probe radius / pitch, imaging depth, delay samples, ...)
+        self.clarius_acquisition = dict(getattr(imgInfo, "acquisition", {}) or {})
+
         # Calculate resolutions
         self.axial_res = imgInfo.yResRF  # Use the RF resolution directly
         self.lateral_res = imgInfo.xResRF

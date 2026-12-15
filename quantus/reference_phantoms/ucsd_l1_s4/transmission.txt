@@ -1,5 +1,6 @@
 # UCSD L1 / S4 membrane transmission coefficient (mean), from the user (2026-12-06), UW-Madison QUL calibration.
-# Used by bsc_transmission_compensation (cirs_mode 2) as one-way T(f); the reference spectrum is divided by T^2.
+# Two-way amplitude transmission coefficient T(f) (entrance x exit, as Wear et al. 2005 Eq. 3). Used by
+# bsc_transmission_compensation (cirs_mode 2): the reference power spectrum is divided by T^2 (two-way intensity).
 # Std of each value: 0.00313 0.00103 0.00084 0.00065 0.00168 0.00153 0.00295 0.00184 0.00188 0.00250 0.00361 0.00631 0.00262
 # frequency [MHz]	transmission coefficient
 1	0.988229436
