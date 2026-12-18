@@ -59,6 +59,14 @@ class UltrasoundRfImage:
         self.phantom_rf_data: np.ndarray  # first reference frame, (samples, lines) -- kept for single-frame users
         self.phantom_rf_frames: np.ndarray = None  # every reference frame, (n_frames, samples, lines); 2D loaders only
         self.bmode: np.ndarray
+        # loaders that set them: the B-mode is on the RF grid (frames, samples, lines) and made for display
+        # (bmode_source says from what, e.g. Clarius "env" / "rf"), and the gain (dB per RF sample) removed from
+        # each frame of rf_data / phantom_rf_frames: (frames, samples), None if nothing was removed
+        self.bmode_on_rf_grid: bool = False
+        self.bmode_source: str = ""
+        self.rf_tgc_db: np.ndarray = None
+        self.phantom_tgc_db: np.ndarray = None
+        self.tgc_source: str = ""
         # original 0-based cine index of each frame held (set when frames are excluded; None: all)
         self.frame_indices: np.ndarray = None
         self.axial_res: float # mm/pix

@@ -21,9 +21,10 @@ class EntryClass(UltrasoundRfImage):
     extensions = [".raw", ".tar"]  # Clarius RF files can be raw or tar compressed
     folder_patterns = ["*rf.raw", "*.tar"]  # a phantom folder: every capture (one rf.raw per capture folder, or .tar)
     spatial_dims = 2  # Clarius data can be 3D but we extract 2D frames
-    gui_kwargs = ['use_tgc', 'start_depth_factor', 'probe_at_bottom']; cli_kwargs = ['visualize']
-    default_gui_kwarg_vals = ['True', 'None', 'Auto']  # str because parsed from GUI
-    default_cli_kwarg_vals = ['False']  # str because parsed from CLI
+    gui_kwargs = []                     # nothing to set in the GUI (TGC removed, probe orientation from the probe)
+    default_gui_kwarg_vals = []
+    cli_kwargs = ['visualize', 'use_tgc', 'probe_at_bottom']
+    default_cli_kwarg_vals = ['False', 'False', 'auto']  # str because parsed from CLI
 
     def __init__(self, scan_path: str, phantom_path: str, **kwargs):
         """Initialize the Clarius RF loader.
@@ -35,8 +36,11 @@ class EntryClass(UltrasoundRfImage):
                 Every frame of every file goes into phantom_rf_frames (averaged reference spectrum).
             **kwargs:
                 visualize (bool): Whether to visualize the data in the terminal after extraction.
-                use_tgc (bool): Whether to use TGC data in processing.
-                start_depth_factor (float): Factor to multiply endDepth by for startDepth. Value of None uses default calculation.
+                use_tgc (bool): Keep the scanner's TGC in the RF (default False: each frame's RF is divided by
+                    the gain curve applied to it: rf.yml's curve with auto gain off, rf.tgc.yml's per-frame curves
+                    with it on). Every QUS parameter is computed on rf_data, so on TGC-removed RF by default.
+                    The B-mode (bmode / sc_bmode) does not depend on it: it is the scanner's own (env.raw) when
+                    the capture has one, else made from the RF as recorded.
                 probe_at_bottom (bool | str): Show the scan-converted image with the probe at the bottom (flipped
                     top to bottom, left / right as on the Clarius display), as endocavity images are read. "Auto" (default): on for curved probes of radius
                     <= 15 mm (the endocavity probe). Display only: the RF data and the analysis are unchanged.
@@ -44,8 +48,9 @@ class EntryClass(UltrasoundRfImage):
         super().__init__(scan_path, phantom_path)
 
         visualize = kwargs.get('visualize', False)
-        use_tgc = kwargs.get('use_tgc', True)
-        start_depth_factor = kwargs.get('start_depth_factor', None)
+        use_tgc = kwargs.get('use_tgc', False)
+        if isinstance(use_tgc, str):
+            use_tgc = use_tgc.strip().lower() in ("true", "yes", "1", "on")
         probe_at_bottom = kwargs.get('probe_at_bottom', 'auto')
 
         # Validate file extensions
@@ -65,7 +70,6 @@ class EntryClass(UltrasoundRfImage):
             os.path.dirname(phantom_raw_dir),
             visualize=visualize,
             use_tgc=use_tgc,
-            start_depth_factor=start_depth_factor,
             probe_at_bottom=probe_at_bottom
         )
         
@@ -80,12 +84,19 @@ class EntryClass(UltrasoundRfImage):
         self.sampling_frequency = float(imgInfo.samplingFrequency)
         self._check_phantom_sampling_frequency(self.phantom_paths[0], refInfo.samplingFrequency)
 
+        # The gain removed from each frame's RF, dB per RF sample: (frames, samples) for rf_data and for
+        # phantom_rf_frames (None: nothing removed, use_tgc). The GUI puts it back for what was tuned on RF as
+        # recorded (vessel guide, liver capsule, speckle size); the QUS parameters use the RF without it.
+        self.rf_tgc_db = getattr(imgData, "rfGainDb", None)
+        ref_gains = [getattr(refData, "rfGainDb", None)]
+        self.tgc_source = getattr(imgData, "tgcSource", "")
+        self.phantom_tgc_source = getattr(refData, "tgcSource", "")
+
         # Every frame of every reference file, for the averaged reference spectrum.
         ref_frames = [np.asarray(refData.rf)]
         for p, raw_dir in zip(self.phantom_paths[1:], phantom_raw_dirs[1:]):
             extra_data, extra_info = clariusRfPhantomParser(os.path.dirname(raw_dir), visualize=visualize,
-                                                            use_tgc=use_tgc, start_depth_factor=start_depth_factor,
-                                                            probe_at_bottom=probe_at_bottom)
+                                                            use_tgc=use_tgc, probe_at_bottom=probe_at_bottom)
             self._check_phantom_sampling_frequency(p, extra_info.samplingFrequency)
             extra = np.asarray(extra_data.rf)
             if extra.shape[1:] != ref_frames[0].shape[1:]:
@@ -93,7 +104,10 @@ class EntryClass(UltrasoundRfImage):
                                  f"{Path(self.phantom_paths[0]).name} has {ref_frames[0].shape[1:]}; "
                                  "all reference files must use the same probe and depth settings.")
             ref_frames.append(extra)
+            ref_gains.append(getattr(extra_data, "rfGainDb", None))
         self.phantom_rf_frames = np.concatenate(ref_frames, axis=0)  # (n_frames, samples, lines)
+        self.phantom_tgc_db = (None if any(g is None for g in ref_gains)
+                               else np.concatenate([np.asarray(g) for g in ref_gains], axis=0))
         # acquisition settings that differ between the sample and the references (scan_loading_step asks to confirm)
         try:
             self.reference_mismatches = clarius_settings_mismatches(scan_raw_dir, phantom_raw_dirs)
@@ -101,6 +115,10 @@ class EntryClass(UltrasoundRfImage):
             logging.warning(f"Could not compare the sample and reference acquisition settings (rf.yml): {e}")
             self.reference_mismatches = []
         self.bmode = imgData.bMode
+        # the B-mode is on the RF grid (frames, samples, lines), 0-255: the scanner's env.raw ("env") or made from
+        # the RF as recorded ("rf"); the GUI shows it instead of making one from rf_data
+        self.bmode_on_rf_grid = True
+        self.bmode_source = getattr(imgData, "bModeSource", "")
         
         # rf.yml acquisition geometry (probe radius / pitch, imaging depth, delay samples, ...)
         self.clarius_acquisition = dict(getattr(imgInfo, "acquisition", {}) or {})

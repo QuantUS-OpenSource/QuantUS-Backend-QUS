@@ -117,9 +117,9 @@ def subset_frames(image, frames: Sequence[int]):
         raise ValueError(f"Frame positions must be between 0 and {rf.shape[0] - 1} (0-based)")
     out = copy.copy(image)
     out.rf_data = rf[keep]
-    for name in ("bmode", "sc_bmode"):
+    for name, ndim in (("bmode", 3), ("sc_bmode", 3), ("rf_tgc_db", 2)):    # per-frame arrays
         arr = getattr(image, name, None)
-        if arr is not None and np.ndim(arr) == 3 and len(arr) == rf.shape[0]:
+        if arr is not None and np.ndim(arr) == ndim and len(arr) == rf.shape[0]:
             setattr(out, name, np.asarray(arr)[keep])
     out.frame_indices = cine_frame_indices(image)[keep]
     return out

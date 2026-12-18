@@ -27,6 +27,93 @@ from ..transforms import scanConvert
 # (Clarius endocavity: radius 10 mm; the C3 is 45 mm)
 ENDOCAVITY_MAX_RADIUS_MM = 15.0
 
+
+# ---------------------------------------------------------------- TGC and the scanner's B-mode
+# Clarius raw data (github.com/clariusdev/research, docs/raw-data-format.md): rf.yml's "tgc" is "the nominal TGC
+# curve"; with auto gain on, each frame's own curve is in <timestamp>_rf.tgc.yml (and the B-mode's in
+# env.tgc.yml), "keyed by the frame timestamp that matches the .raw timestamps". rf.yml and env.yml each say
+# whether auto gain was on for their own data, and they can differ (B-mode auto gain on, RF off), so the RF's gain
+# comes from rf.yml / rf.tgc.yml only, never from env.tgc.yml. Between the listed depths the gain is taken as
+# linear in dB, and constant above the first point and below the last (Clarius does not document the shape).
+_NUM = r"[-+]?\d+(?:\.\d+)?"
+
+
+def parse_tgc_points(value) -> list:
+    """[(depth mm, gain dB), ...] sorted by depth, from a TGC curve as rf.yml / *.tgc.yml give it: a list of
+    '{ 0.00mm, 5.00dB }' entries (YAML reads each as a dict with those two keys) or a string of them. Signs are
+    kept ('-6.70dB')."""
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        pieces = [" ".join(str(k) for k in e) if isinstance(e, dict) else str(e) for e in value]
+    elif isinstance(value, dict):
+        pieces = [f"{k} {v}" for k, v in value.items()]
+    else:
+        pieces = re.findall(r"\{([^}]*)\}", str(value)) or [str(value)]
+    points = []
+    for p in pieces:
+        d, g = re.search(rf"({_NUM})\s*mm", p), re.search(rf"({_NUM})\s*dB", p)
+        if d and g:
+            points.append((float(d.group(1)), float(g.group(1))))
+    return sorted(points)
+
+
+def read_tgc_per_frame(path) -> dict:
+    """{timestamp: [(depth mm, gain dB), ...]} from a per-frame TGC file (<timestamp>_rf.tgc.yml / env.tgc.yml):
+    'timestamp: N' followed by its curve ('- { 25.00mm, -0.92dB }' lines, or '{ ... }{ ... }' on one line). A
+    timestamp with no points gets an empty list (the caller uses the previous frame's curve)."""
+    with open(path, "r", encoding="utf-8", errors="ignore") as f:
+        text = f.read()
+    out = {}
+    for block in re.split(r"(?m)^\s*timestamp\s*:", text)[1:]:
+        m = re.match(r"\s*(\d+)", block)
+        if m:
+            out[int(m.group(1))] = parse_tgc_points(re.findall(r"\{([^}]*)\}", block[m.end():]))
+    return out
+
+
+def gain_curve_db(points: list, depth_mm: np.ndarray) -> np.ndarray:
+    """A TGC curve (parse_tgc_points) at every depth: linear in dB between the points, constant beyond them."""
+    if not points:
+        return np.zeros(len(depth_mm))
+    d, g = np.array(points, dtype=float).T
+    return np.interp(depth_mm, d, g)
+
+
+def auto_gain_on(value) -> bool:
+    """rf.yml / env.yml "auto gain": YAML reads on / off as True / False; also accept the words."""
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("on", "true", "yes", "1")
+
+
+def read_clarius_raw(path) -> tuple:
+    """(header, timestamps (frames,), data (lines, samples, frames)) of a Clarius .raw file (5-field uint32 header
+    id / frames / lines / samples / sample size, then per frame a uint64 timestamp and the data). 1-byte samples
+    (env.raw, 8-bit B-mode) are uint8, 2-byte ones int16."""
+    with open(path, "rb") as f:
+        hdr = dict(zip(("id", "frames", "lines", "samples", "samplesize"), np.fromfile(f, "<u4", 5).tolist()))
+        frames, lines, samples, size = hdr["frames"], hdr["lines"], hdr["samples"], hdr["samplesize"]
+        dtype = {1: np.uint8, 2: "<i2"}.get(size)
+        if dtype is None:
+            raise ValueError(f"{Path(path).name}: unsupported sample size {size} bytes")
+        rec = np.dtype([("ts", "<u8"), ("data", dtype, (lines, samples))])
+        recs = np.fromfile(f, rec, frames)
+    if len(recs) != frames:
+        raise ValueError(f"{Path(path).name}: {len(recs)} of the {frames} frames in the header could be read")
+    return hdr, recs["ts"].astype(np.int64), np.moveaxis(recs["data"], 0, -1)
+
+
+def nearest_frames(timestamps: np.ndarray, targets: np.ndarray) -> np.ndarray:
+    """For each target timestamp, the index of the nearest one in timestamps."""
+    ts = np.asarray(timestamps, dtype=np.int64)
+    order = np.argsort(ts)
+    s = ts[order]
+    i = np.clip(np.searchsorted(s, targets), 1, len(s) - 1) if len(s) > 1 else np.zeros(len(targets), int)
+    if len(s) > 1:
+        i = np.where(np.abs(s[i - 1] - targets) <= np.abs(s[i] - targets), i - 1, i)
+    return order[i]
+
 # Logging setup
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logging.disable(logging.INFO)
@@ -227,13 +314,14 @@ class ClariusTarUnpacker():
     
     def convert_env_tgc_to_env_tgc_yml(self):
         """
-        Renames a single file ending with 'env.tgc' to 'env.tgc.yml' in the extracted folders.
+        Renames the per-frame TGC files ending with 'env.tgc' / 'rf.tgc' (older captures) to '.tgc.yml' in the
+        extracted folders (the RF's rf.tgc.yml is the one used for removing the RF's gain).
         """
         for folder in self.extracted_folders_path_list:
             for root, _, files in os.walk(folder):
                 for file in files:
-                    if file.endswith('env.tgc'):
-                        new_file_name = file.replace('env.tgc', 'env.tgc.yml')
+                    if file.endswith(('env.tgc', 'rf.tgc')):
+                        new_file_name = file + '.yml'
                         old_file_path = os.path.join(root, file)
                         new_file_path = os.path.join(root, new_file_name)
                         if os.path.exists(new_file_path):
@@ -244,7 +332,6 @@ class ClariusTarUnpacker():
                             logging.info(f"Renamed {file} to {new_file_name}")
                         except OSError as e:
                             logging.error(f"Error renaming {file} to {new_file_name}: {e}")
-                        return  # Exit after processing the first matching file
                         
     ###################################################################################
 
@@ -549,51 +636,46 @@ class ClariusParser():
 
     ###################################################################################
     
-    def __init__(self, rf_raw_path: str, env_tgc_yml_path: str, rf_yml_path: str, 
-                visualize: bool=False, use_tgc: bool=False, start_depth_factor: float | None = None,
-                probe_at_bottom: bool | str | None = "auto"):
+    def __init__(self, rf_raw_path: str, rf_tgc_yml_path: str | None, rf_yml_path: str,
+                visualize: bool=False, use_tgc: bool=False, probe_at_bottom: bool | str | None = "auto"):
+        """rf_tgc_yml_path: the capture's <timestamp>_rf.tgc.yml (per-frame RF gain curves, written with auto gain
+        on), or None. use_tgc: keep the scanner's TGC in the RF given out (default False: the RF is divided by its
+        gain curves, see rf_gain_curves_db). The B-mode is the scanner's own (env.raw) when the capture has one,
+        else made from the RF as recorded (with its TGC), either way independent of use_tgc."""
         # Make sure all inputted files exist
         assert Path(rf_raw_path).exists() and Path(rf_yml_path).exists(), \
                 "One or more input files do not exist. Please check the paths."
-    
+
         # raw files path
         assert rf_raw_path.endswith("_rf.raw"), "The rf_raw_path must end with .raw"
         self.rf_raw_path = rf_raw_path
         self.visualize = visualize
         self.use_tgc = use_tgc
-        self.start_depth_factor = start_depth_factor
         self.probe_at_bottom = probe_at_bottom
 
         # yml files path
         assert rf_yml_path.endswith("_rf.yml"), "The rf_yml_path must end with .yml or .yaml"
-        assert env_tgc_yml_path is None or (env_tgc_yml_path.endswith("env.tgc.yml") and Path(env_tgc_yml_path).exists()), \
-                "The env_tgc_yml_path must exist and end with .yml or .yaml or be None"
+        assert rf_tgc_yml_path is None or (rf_tgc_yml_path.endswith("rf.tgc.yml") and Path(rf_tgc_yml_path).exists()), \
+                "The rf_tgc_yml_path must be an existing *rf.tgc.yml file or None"
         self.rf_yml_path = rf_yml_path
-        self.env_tgc_yml_path = env_tgc_yml_path
+        self.rf_tgc_yml_path = rf_tgc_yml_path
 
         # yml objects
         self.rf_yml_obj: ClariusParser.YmlParser
-        self.env_yml_obj: ClariusParser.YmlParser
-        self.env_tgc_yml_obj: ClariusParser.YmlParser
-        
+
         # data from rf.raw file
         self.rf_raw_hdr: dict
         self.rf_raw_timestamps_1d: np.ndarray
-        self.rf_raw_data_3d: np.ndarray 
-        
-        # data from env.raw file
-        self.env_raw_hdr: dict
-        self.env_raw_timestamps_1d: np.ndarray
-        self.env_raw_data_3d: np.ndarray 
-        
-        # tgc
-        self.default_tgc_data: dict = {}
-        self.clean_tgc_data: dict = {}
-        
-        # no tgc
+        self.rf_raw_data_3d: np.ndarray
+
+        # TGC: the gain (dB) applied to each frame at every depth of the full signal (frames, samples), where it
+        # came from, and the RF divided by it
+        self.rf_gain_db: np.ndarray
+        self.tgc_source: str = ""
         self.rf_no_tgc_raw_data_3d: np.ndarray
-        self.no_tgc_envelope_3d: np.ndarray
-        
+        # where the B-mode came from: "env" (the scanner's env.raw) or "rf" (made from the RF as recorded)
+        self.bmode_source: str = ""
+
         # visualization
         self.default_frame: int = 0
         self.SPEED_OF_SOUND: int = 1540 # [m/s]
@@ -612,7 +694,6 @@ class ClariusParser():
     def __run(self):
         # Process YAML files
         self.rf_yml_obj = ClariusParser.YmlParser(self.rf_yml_path)
-        self.env_tgc_yml_obj = ClariusParser.YmlParser(self.env_tgc_yml_path) if self.env_tgc_yml_path else None
 
         # Process raw files
         self.read_rf_raw()
@@ -629,17 +710,13 @@ class ClariusParser():
         # Create full depth array
         self.full_depth_mm, self.signal_length, self.delay_samples = self.create_full_imaging_depth_array()
         
-        # create no TGC signal
-        self.set_default_tgc_data()
+        # the RF's gain curves, and the RF divided by them
+        self.rf_gain_db = self.rf_gain_curves_db()
         self.remove_tgc()
-        
+
         # create full signal
         self.set_full_signal()
-        
-        # Compute no TGC envelope
-        self.no_tgc_envelope_3d = get_signal_envelope_xd(self.rf_no_tgc_raw_data_3d,
-                                                        hilbert_transform_axis=self.hilbert_transform_axis)
-        
+
         # Format outputs
         self.set_data_of_clarius_info_struct()
         self.reconstruct_bmode()
@@ -739,135 +816,86 @@ class ClariusParser():
            
     ###################################################################################
     
-    def set_default_tgc_data(self) -> None:
-        """
-        Extracts and processes TGC (Time Gain Compensation) data from the RF YAML object.
-
-        This function parses key-value pairs from the RF TGC data, extracts depth and 
-        dB values, and stores them in a structured format within `self.default_tgc_data`.
-
-        Attributes:
-            self.default_tgc_data (list[dict]): A list of dictionaries, each containing:
-                - 'depth' (float): The extracted depth value from the length key.
-                - 'dB' (float): The extracted dB value from the dB key.
-
-        Returns:
-            None
-        """
-        rf_tgc = self.rf_yml_obj.rf_tgc  # Extract the original data
-        self.default_tgc_data = []  # Initialize empty list
-
-        for entry in rf_tgc:
-            keys = list(entry.keys())  # Extract keys dynamically
-            if len(keys) == 2:
-                length_key = keys[0]  # e.g., "0.00mm"
-                db_key = keys[1]  # e.g., "5.00dB"
-
-                # Extract depth from length_key
-                depth_match = re.findall(r"[\d.]+", length_key)
-                depth_value = float(depth_match[0]) if depth_match else None  # Convert to float
-
-                # Extract dB from db_key
-                db_match = re.findall(r"[\d.]+", db_key)
-                db_value = float(db_match[0]) if db_match else None  # Convert to float
-
-                if depth_value is not None and db_value is not None:
-                    self.default_tgc_data.append({'depth': depth_value, 'dB': db_value})
+    def rf_gain_curves_db(self) -> np.ndarray:
+        """The gain (dB) the scanner applied to the RF, for every frame at every depth of the full signal (delay
+        samples included): (frames, len(full_depth_mm)). rf.yml says whether auto gain was on for the RF:
+        - off: rf.yml's "tgc" curve, the same for every frame;
+        - on: each frame's curve from rf.tgc.yml, matched to the frame by its timestamp (a timestamp listed
+          without points keeps the previous curve); without that file, rf.yml's curve with a warning (the
+          frames' own curves are then unknown).
+        env.tgc.yml is the B-mode's gain (env.yml has its own auto gain setting) and is not used for the RF.
+        self.tgc_source says which was used."""
+        n_frames = self.rf_raw_data_3d.shape[2]
+        depth = self.full_depth_mm
+        nominal = parse_tgc_points(self.rf_yml_obj.rf_tgc)
+        if auto_gain_on(self.rf_yml_obj.rf_auto_gain):
+            per_frame = read_tgc_per_frame(self.rf_tgc_yml_path) if self.rf_tgc_yml_path else {}
+            if per_frame:
+                stamps = sorted(per_frame)
+                curves, last = [], nominal
+                for t in stamps:                     # an empty entry keeps the curve before it
+                    last = per_frame[t] or last
+                    curves.append(gain_curve_db(last, depth))
+                pick = nearest_frames(np.array(stamps), self.rf_raw_timestamps_1d)
+                self.tgc_source = f"rf.tgc.yml (auto gain on): each frame's own curve ({len(stamps)} curves)"
+                return np.stack([curves[i] for i in pick])
+            logging.warning("Auto gain was on for this RF capture, but it has no rf.tgc.yml with the frames' gain "
+                            "curves: rf.yml's nominal curve is removed instead, which may not be the gain applied.")
+            self.tgc_source = "rf.yml nominal curve (auto gain on, but no rf.tgc.yml: the frames' own curves are unknown)"
+        else:
+            self.tgc_source = "rf.yml (auto gain off): one curve for every frame"
+        if not nominal:
+            logging.warning("rf.yml lists no TGC curve: nothing is removed from the RF.")
+            self.tgc_source = "none (rf.yml lists no TGC curve)"
+        return np.repeat(gain_curve_db(nominal, depth)[None], n_frames, axis=0)
 
     ###################################################################################
 
-    def remove_tgc(self, visualize=False) -> None:
-        """
-        Processes RF data to remove the time-gain compensation (TGC) effect.
+    def remove_tgc(self) -> None:
+        """self.rf_no_tgc_raw_data_3d: the recorded RF (lines, samples, frames) divided by each frame's gain curve
+        (self.rf_gain_db, at the depths of the recorded samples: after the delay samples)."""
+        gain = self.rf_gain_db[:, self.delay_samples:self.delay_samples + self.signal_length]   # (frames, samples)
+        coef = 10 ** (gain / 20)
+        self.rf_no_tgc_raw_data_3d = self.rf_raw_data_3d.astype(np.float64) / coef.T[None, :, :]
 
-        Attributes:
-            self.clean_tgc_data (dict): A dictionary where:
-                - Keys (str): Timestamps from `env_tgc_yml_obj.timestamps`.
-                - Values (list[dict]): Processed TGC data lists, falling back to 
-                previous valid data or default TGC data if necessary.
+    ###################################################################################
 
-        Returns:
-            None
-        """
-        previous_data_dict = None
+    def env_bmode_on_rf_grid(self) -> np.ndarray | None:
+        """The scanner's B-mode (the capture's env.raw: 8-bit, log-compressed with the scanner's own gain and map,
+        as on the Clarius display) on the RF grid: (samples of the full signal, lines, RF frames), float. Each RF
+        frame gets the env frame nearest in time; along each line the env samples are interpolated to the RF rows'
+        depths (env sample k at (delay + k) * c / (2 fs) from the elements, as the RF; both from the lens face).
+        None (logged) if the capture has no env.raw / env.yml, or its lines do not match the RF's."""
+        folder = Path(self.rf_raw_path).parent
+        raws, ymls = sorted(folder.glob("*env.raw")), sorted(folder.glob("*env.yml"))
+        if len(raws) != 1 or len(ymls) != 1:
+            logging.info(f"No env.raw / env.yml in {folder}: the B-mode is made from the RF")
+            return None
+        try:
+            env_yml = ClariusParser.YmlParser(str(ymls[0]))
+            hdr, stamps, data = read_clarius_raw(raws[0])            # (lines, samples, frames)
+            if hdr["samplesize"] != 1:
+                raise ValueError(f"env.raw has {hdr['samplesize']}-byte samples (8-bit B-mode expected)")
+            if data.shape[0] != self.rf_raw_data_3d.shape[0]:
+                raise ValueError(f"env.raw has {data.shape[0]} lines but rf.raw {self.rf_raw_data_3d.shape[0]}")
+            if self._is_v1_probe():                                  # as the RF (read_rf_raw / __run)
+                data = data[::-1]
+            fs = self.extract_first_num(str(env_yml.rf_sampling_rate)) * 1e6
+            c = env_yml.rf_speed_of_sound or self.rf_yml_obj.rf_speed_of_sound or self.SPEED_OF_SOUND
+            spacing_mm = float(c) / (2 * fs) * 1000
+            delay = int(env_yml.rf_delay_samples or 0)
+            n = data.shape[1]
+            pos = np.clip((self.full_depth_mm + self._lens_thickness_mm()) / spacing_mm - delay, 0, n - 1)
+            i0 = np.floor(pos).astype(int)
+            i1 = np.minimum(i0 + 1, n - 1)
+            w = (pos - i0)[None, :, None]
+            sel = data[:, :, nearest_frames(stamps, self.rf_raw_timestamps_1d)].astype(np.float32)
+            out = sel[:, i0, :] * (1 - w) + sel[:, i1, :] * w      # (lines, RF rows, RF frames)
+            return np.transpose(out, (1, 0, 2))
+        except Exception as e:
+            logging.warning(f"The scanner's B-mode (env.raw) could not be used ({e}): the B-mode is made from the RF")
+            return None
 
-        # Ensure each timestamp has valid TGC data
-        if self.env_tgc_yml_path is not None and len(self.env_tgc_yml_obj.timestamps.items()):
-            for timestamp, data_list in self.env_tgc_yml_obj.timestamps.items():
-                logging.debug(f"Processing {timestamp}: {data_list}")
-
-                if isinstance(data_list, list) and data_list:  # Check if it's a non-empty list
-                    data_dict = data_list  
-                    previous_data_dict = data_dict 
-                else:
-                    #logging.warning(f"No valid data for {timestamp}, using previous valid data.")
-                    data_dict = previous_data_dict if previous_data_dict else self.default_tgc_data
-
-                self.clean_tgc_data[timestamp] = data_dict
-                logging.info(f"Final data stored for {timestamp}: {data_dict}")
-            
-
-            num_frames = self.rf_raw_data_3d.shape[2]
-            
-            rf_no_tgc_raw = np.copy(self.rf_raw_data_3d).astype(np.float64)
-
-            for frame in range(num_frames):
-                # Initialize TGC array with zeros
-                tgc_array_dB = np.zeros(len(self.full_depth_mm), dtype=np.float16)
-                
-                # Get TGC values for this frame, with bounds checking
-                tgc_values_list = list(self.clean_tgc_data.values())
-                if frame >= len(tgc_values_list):
-                    #logging.warning(f"Frame {frame} exceeds available TGC data ({len(tgc_values_list)} entries). Using last available TGC data.")
-                    values = tgc_values_list[-1] if tgc_values_list else self.default_tgc_data
-                else:
-                    values = tgc_values_list[frame]
-
-                # Extract depth and dB values
-                depths_mm = np.array([entry['depth'] for entry in values])
-                tgc_dB = np.array([entry['dB'] for entry in values])
-
-                # Perform interpolation
-                for i, depth in enumerate(self.full_depth_mm):
-                    mask = depths_mm > depth
-                    if mask.any():
-                        idx = mask.argmax()
-                        if idx == 0:
-                            # If idx is 0, we're at the first depth point, use it directly
-                            tgc_array_dB[i] = tgc_dB[idx]
-                        else:
-                            # Safe interpolation between two points
-                            x1, y1 = depths_mm[idx - 1], tgc_dB[idx - 1]
-                            x2, y2 = depths_mm[idx], tgc_dB[idx]
-                            tgc_array_dB[i] = y1 + (y2 - y1) * (depth - x1) / (x2 - x1)
-                    else:
-                        # If no depths are greater than current depth, use the last TGC value
-                        tgc_array_dB[i] = tgc_dB[-1] if len(tgc_dB) > 0 else 0.0
-
-                # Visualization (optional)
-                if visualize:
-                    plt.figure(figsize=(10, 5))
-                    plt.plot(self.full_depth_mm, tgc_array_dB, label=f'Frame {frame}', color='blue')
-                    plt.title(f'Attenuation vs Depth for Frame {frame}')
-                    plt.xlabel('Depth (mm)')
-                    plt.ylabel('Attenuation (dB)')
-                    plt.grid()
-                    plt.legend()
-                    plt.show()
-
-                # Apply correction
-                trimmed_tgc_dB = tgc_array_dB[self.delay_samples: self.delay_samples + self.signal_length]
-                trimmed_tgc_coefficient = 10 ** (trimmed_tgc_dB / 20)   
-                
-                for line in range(rf_no_tgc_raw.shape[0]):
-                    rf_no_tgc_raw[line, :, frame] /= trimmed_tgc_coefficient
-            
-        else:
-            logging.warning("No TGC data inputted. No TGC was used.")
-            rf_no_tgc_raw = np.copy(self.rf_raw_data_3d).astype(np.float64)
-                
-        self.rf_no_tgc_raw_data_3d = rf_no_tgc_raw
-        
     ###################################################################################
 
     def create_full_imaging_depth_array(self):
@@ -1072,11 +1100,8 @@ class ClariusParser():
         # "imaging depth" and the first at the first recorded sample's share of it, which with delay samples
         # placed the prepended rows below depth 0.
         self.clarius_info_struct.endDepth1 = float(self.full_depth_mm[-1]) / 1000  # [m]
-        if self.start_depth_factor is None:
-            # depth of row 0: 0, or minus the lens thickness when rf.yml gives one (depths from the lens face)
-            self.clarius_info_struct.startDepth1 = float(self.full_depth_mm[0]) / 1000  # [m]
-        else:
-            self.clarius_info_struct.startDepth1 = self.clarius_info_struct.endDepth1 * self.start_depth_factor
+        # depth of row 0: 0, or minus the lens thickness when rf.yml gives one (depths from the lens face)
+        self.clarius_info_struct.startDepth1 = float(self.full_depth_mm[0]) / 1000  # [m]
         self.clarius_info_struct.samplingFrequency = self.extract_first_num(self.rf_yml_obj.rf_sampling_rate) * 1e6 # [Hz]
         # 180: scanConvert turns the sector upside down (probe at the bottom); 0: probe at the top
         self.clarius_info_struct.tilt1 = 180 if (self.scan_converted and self._probe_at_bottom()) else 0
@@ -1101,21 +1126,29 @@ class ClariusParser():
     ###################################################################################
     
     def reconstruct_bmode(self):
-        if self.use_tgc:
-            rf_atgc = self.rf_raw_data_3d
-            tgc_envelope_3d = get_signal_envelope_xd(self.rf_raw_data_3d, hilbert_transform_axis=self.hilbert_transform_axis)
-            bmode = 20 * np.log10(tgc_envelope_3d)
-        else:
-            rf_atgc = self.rf_no_tgc_raw_data_3d
-            bmode = 20 * np.log10(self.no_tgc_envelope_3d)
-        bmode = np.transpose(bmode, (1, 0, 2))
+        # the RF given out: TGC removed (default), or as recorded (use_tgc)
+        rf_atgc = self.rf_raw_data_3d if self.use_tgc else self.rf_no_tgc_raw_data_3d
         rf_atgc = np.transpose(rf_atgc, (1, 0, 2))
-        
-        # B-Mode pixel formatting
-        max_value = np.amax(bmode); clip_max = self.clarius_info_struct.clipFact * max_value
-        bmode = np.clip(bmode, clip_max - self.clarius_info_struct.dynRange, clip_max)
-        bmode -= np.amin(bmode); bmode *= 255 / np.amax(bmode)
-        
+        self.clarius_data_struct.rfGainDb = None if self.use_tgc else self.rf_gain_db   # (frames, samples)
+        self.clarius_data_struct.tgcSource = "kept (use_tgc)" if self.use_tgc else self.tgc_source
+
+        # the B-mode shown: the scanner's own (env.raw) on the RF grid, 0-255; >= 1 so a pixel inside the sector
+        # is never 0 (0 marks outside the sector after scan conversion). Without env data: made from the RF as
+        # recorded (with its TGC, as the scanner shows it), whatever use_tgc says.
+        bmode = self.env_bmode_on_rf_grid()
+        if bmode is not None:
+            bmode = np.maximum(bmode, 1.0)
+            self.bmode_source = "env"
+        else:
+            envelope = get_signal_envelope_xd(self.rf_raw_data_3d, hilbert_transform_axis=self.hilbert_transform_axis)
+            with np.errstate(divide="ignore"):
+                bmode = np.transpose(20 * np.log10(envelope), (1, 0, 2))
+            max_value = np.amax(bmode); clip_max = self.clarius_info_struct.clipFact * max_value
+            bmode = np.clip(bmode, clip_max - self.clarius_info_struct.dynRange, clip_max)
+            bmode -= np.amin(bmode); bmode *= 255 / np.amax(bmode)
+            self.bmode_source = "rf"
+        self.clarius_data_struct.bModeSource = self.bmode_source
+
         if self.scan_converted:
             # Define the apex to face distance based on the probe radius    
             # (plus the lens thickness, as depths are from the lens face: row k is then radius + k * c / (2 fs)
@@ -1258,12 +1291,13 @@ class ClariusParser():
             assert len(parts) >= 2, "Filename does not contain an underscore."
             self.extension = parts[-1]  # Get the last part after the underscore
             
-            if self.extension == "rf.yml":
+            if self.extension in ("rf.yml", "env.yml"):      # env.yml has the same fields (for the env.raw B-mode)
                 self.load_rf_yml()
             elif self.extension == "env.tgc.yml":
                 self.load_env_tgc_yml()
             else:
-                raise ValueError(f"Unsupported file extension: {self.extension}. Supported extensions are 'rf.yml' and 'env.tgc.yml'.")
+                raise ValueError(f"Unsupported file extension: {self.extension}. Supported extensions are 'rf.yml', "
+                                 "'env.yml' and 'env.tgc.yml'.")
             
         ###################################################################################
         
@@ -1587,11 +1621,10 @@ def clariusRfParser(imgFilename: str,
                     phantomInfoFilename: str,
                     visualize: bool = False,
                     use_tgc: bool = False,
-                    start_depth_factor: float | None = None,
                     probe_at_bottom: bool | str | None = "auto") -> tuple:
 
-    main_sample_obj    = ClariusParser(imgFilename, imgTgcFilename, infoFilename, visualize=visualize, use_tgc=use_tgc, start_depth_factor=start_depth_factor, probe_at_bottom=probe_at_bottom)
-    phantom_sample_obj = ClariusParser(phantomFilename, phantomTgcFilename, phantomInfoFilename, visualize=visualize, use_tgc=use_tgc, start_depth_factor=start_depth_factor, probe_at_bottom=probe_at_bottom)
+    main_sample_obj    = ClariusParser(imgFilename, imgTgcFilename, infoFilename, visualize=visualize, use_tgc=use_tgc, probe_at_bottom=probe_at_bottom)
+    phantom_sample_obj = ClariusParser(phantomFilename, phantomTgcFilename, phantomInfoFilename, visualize=visualize, use_tgc=use_tgc, probe_at_bottom=probe_at_bottom)
 
     imgData       = main_sample_obj.clarius_data_struct
     imgInfo       = main_sample_obj.clarius_info_struct
@@ -1605,7 +1638,7 @@ def clariusRfParser(imgFilename: str,
 
 ###################################################################################
 
-def clariusRfParserWrapper(img_folder: str, ref_folder: str, visualize: bool = False, use_tgc: bool = False, start_depth_factor: float | None = None,
+def clariusRfParserWrapper(img_folder: str, ref_folder: str, visualize: bool = False, use_tgc: bool = False,
                            probe_at_bottom: bool | str | None = "auto") \
     -> Tuple[DataOutputStruct, InfoStruct, DataOutputStruct, InfoStruct]:
     """Parse Clarius RF data. Entry-point of entire parser.
@@ -1623,12 +1656,12 @@ def clariusRfParserWrapper(img_folder: str, ref_folder: str, visualize: bool = F
     
     # Find required files in image folder
     img_raw_files = list(img_folder.glob("*rf.raw"))
-    img_tgc_files = list(img_folder.glob("*env.tgc.yml"))
+    img_tgc_files = list(img_folder.glob("*rf.tgc.yml"))     # per-frame RF gain (auto gain on); not env.tgc.yml
     img_info_files = list(img_folder.glob("*rf.yml"))
     
     # Find required files in reference folder
     ref_raw_files = list(ref_folder.glob("*rf.raw"))
-    ref_tgc_files = list(ref_folder.glob("*env.tgc.yml"))
+    ref_tgc_files = list(ref_folder.glob("*rf.tgc.yml"))
     ref_info_files = list(ref_folder.glob("*rf.yml"))
     
     # Check if we found required files
@@ -1645,12 +1678,12 @@ def clariusRfParserWrapper(img_folder: str, ref_folder: str, visualize: bool = F
     if not len(img_tgc_files):
         img_tgc = None
     else:
-        assert len(img_tgc_files) == 1, f"Exactly 1 env.tgc.yml file must be in {img_folder}, found {len(img_tgc_files)}"
+        assert len(img_tgc_files) == 1, f"At most 1 rf.tgc.yml file may be in {img_folder}, found {len(img_tgc_files)}"
         img_tgc = str(img_tgc_files[0])
     if not len(ref_tgc_files):
         ref_tgc = None
     else:
-        assert len(ref_tgc_files) == 1, f"Exactly 1 env.tgc.yml file must be in {ref_folder}, found {len(ref_tgc_files)}"
+        assert len(ref_tgc_files) == 1, f"At most 1 rf.tgc.yml file may be in {ref_folder}, found {len(ref_tgc_files)}"
         ref_tgc = str(ref_tgc_files[0])
     
     # Use the existing clariusRfParser function from clarius.py
@@ -1663,7 +1696,6 @@ def clariusRfParserWrapper(img_folder: str, ref_folder: str, visualize: bool = F
         phantomInfoFilename=ref_info,
         visualize=visualize,
         use_tgc=use_tgc,
-        start_depth_factor=start_depth_factor,
         probe_at_bottom=probe_at_bottom
     ) 
     
@@ -1788,7 +1820,6 @@ def clarius_settings_mismatches(scan_path: str, phantom_paths) -> list:
 ###################################################################################
 
 def clariusRfPhantomParser(ref_folder: str, visualize: bool = False, use_tgc: bool = False,
-                           start_depth_factor: float | None = None,
                            probe_at_bottom: bool | str | None = "auto") -> Tuple[DataOutputStruct, InfoStruct]:
     """Parse one extra Clarius reference-phantom folder (no scan). Returns (refData, refInfo).
 
@@ -1798,13 +1829,13 @@ def clariusRfPhantomParser(ref_folder: str, visualize: bool = False, use_tgc: bo
     ref_folder = Path(ref_folder)
     raw_files = list(ref_folder.glob("*rf.raw"))
     info_files = list(ref_folder.glob("*rf.yml"))
-    tgc_files = list(ref_folder.glob("*env.tgc.yml"))
+    tgc_files = list(ref_folder.glob("*rf.tgc.yml"))      # per-frame RF gain (auto gain on); not env.tgc.yml
     assert len(raw_files) == 1, f"Exactly 1 rf.raw file must be in {ref_folder}, found {len(raw_files)}"
     assert len(info_files) == 1, f"Exactly 1 rf.yml file must be in {ref_folder}, found {len(info_files)}"
-    assert len(tgc_files) <= 1, f"At most 1 env.tgc.yml file may be in {ref_folder}, found {len(tgc_files)}"
+    assert len(tgc_files) <= 1, f"At most 1 rf.tgc.yml file may be in {ref_folder}, found {len(tgc_files)}"
     tgc = str(tgc_files[0]) if tgc_files else None
     obj = ClariusParser(str(raw_files[0]), tgc, str(info_files[0]), visualize=visualize,
-                        use_tgc=use_tgc, start_depth_factor=start_depth_factor, probe_at_bottom=probe_at_bottom)
+                        use_tgc=use_tgc, probe_at_bottom=probe_at_bottom)
     return obj.clarius_data_struct, obj.clarius_info_struct
 
 ###################################################################################
